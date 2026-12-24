@@ -12,9 +12,9 @@ use windows_reactor::*;
 
 const MEIA_HORA: i64 = 1800;
 const LINHA: f64 = 64.0;
-const COLUNA_CANAL: f64 = 190.0;
+const COLUNA_CANAL: f64 = 192.0;
 /// Largura mínima de meia hora, para os nomes caberem.
-const LARGURA_MEIA: f64 = 150.0;
+const LARGURA_MEIA: f64 = 152.0;
 
 /// Trechos da linha entre `de` e `ate`: início, fim e o programa, ou um buraco no guia.
 fn trechos(grade: &[Programa], de: i64, ate: i64) -> Vec<(i64, i64, Option<&Programa>)> {
@@ -57,10 +57,12 @@ impl Janela {
     pub(super) fn grade_do_guia(&self, e: &Enviar) -> View {
         let c = cores(self.esquema);
         let agora = sistema::agora();
+        let largura_meia = |colunas: i64| (self.util() - COLUNA_CANAL) / colunas as f64;
         let base = if self.guia_inicio == 0 { agora } else { self.guia_inicio };
         let de = base.div_euclid(MEIA_HORA) * MEIA_HORA;
         let colunas = (((self.util() - COLUNA_CANAL) / LARGURA_MEIA) as i64).clamp(3, 10);
         let ate = de + colunas * MEIA_HORA;
+        let por_segundo = largura_meia(colunas) / MEIA_HORA as f64;
 
         let seta = |g: &str, nome: &str, para: i64| {
             Button::new()
@@ -93,7 +95,7 @@ impl Janela {
                 i.to_string(),
                 texto(sistema::hora(de + i * MEIA_HORA), LEGENDA)
                     .foreground(c.fraco)
-                    .margin(Thickness::new(10.0, 0.0, 0.0, 0.0))
+                    .margin(Thickness::new(12.0, 0.0, 0.0, 0.0))
                     .grid_column(i as i32),
             )
         });
@@ -132,7 +134,9 @@ impl Janela {
                     let celula: View = match t.2 {
                         None => Border::new().into(),
                         Some(p) => {
-                            let nome = linha(&p.2, CORPO);
+                            // Onde não cabe uma palavra, fica só o bloco; o nome aparece na dica.
+                            let cabe = (t.1 - t.0) as f64 * por_segundo >= 72.0;
+                            let nome = linha(if cabe { &p.2 } else { "" }, CORPO);
                             let horario = format!("{} – {}", sistema::hora(p.0), sistema::hora(p.1));
                             let mut dica = format!("{}\n{horario}", p.2);
                             if !p.3.is_empty() {
@@ -146,7 +150,7 @@ impl Janela {
                                     ButtonStyle::Subtle
                                 })
                                 .margin(Thickness::new(0.0, 0.0, 4.0, 0.0))
-                                .padding(Thickness::xy(10.0, 0.0))
+                                .padding(Thickness::xy(12.0, 0.0))
                                 .horizontal_alignment(HorizontalAlignment::Stretch)
                                 .vertical_alignment(VerticalAlignment::Stretch)
                                 .horizontal_content_alignment(HorizontalAlignment::Left)
@@ -161,7 +165,8 @@ impl Janela {
                                             } else {
                                                 nome
                                             },
-                                            linha(horario, LEGENDA).foreground(c.fraco),
+                                            linha(if cabe { horario.as_str() } else { "" }, LEGENDA)
+                                                .foreground(c.fraco),
                                         )),
                                 )
                                 .tooltip(dica)
@@ -175,10 +180,10 @@ impl Janela {
                     .columns([GridLength::Pixel(COLUNA_CANAL), GridLength::STAR])
                     .children((
                         Grid::new()
-                            .column_spacing(10.0)
+                            .column_spacing(12.0)
                             .columns([GridLength::Auto, GridLength::STAR])
                             .children((
-                                logo(&canal.logo, &canal.nome, 32.0),
+                                logo(&canal.logo, &canal.nome, 32.0, &envio),
                                 linha(&canal.nome, CORPO)
                                     .grid_column(1)
                                     .margin(Thickness::new(0.0, 0.0, 8.0, 0.0)),
@@ -187,14 +192,47 @@ impl Janela {
                     ))
             },
         ));
-        Grid::new()
-            .rows([GridLength::Auto, GridLength::STAR])
-            .children((
-                cabecalho,
+        let mut camadas = vec![
+            keyed("cabecalho", cabecalho),
+            keyed(
+                "linhas",
                 Grid::new()
                     .grid_row(1)
-                    .children((rolagem(linhas.margin(Thickness::new(MARGEM, 0.0, MARGEM, 10.0))),)),
-            ))
+                    .children((rolagem(linhas.margin(Thickness::new(MARGEM, 0.0, MARGEM, 12.0))),)),
+            ),
+        ];
+        if (de..ate).contains(&agora) {
+            // Do ponto, no cabeçalho, até o fim da página. Fica atrás das linhas, para não cortar os nomes.
+            camadas.insert(
+                0,
+                keyed(
+                    "agora",
+                    Grid::new()
+                        .grid_row_span(2)
+                        .is_hit_test_visible(false)
+                        .margin(Thickness::new(MARGEM, 0.0, MARGEM, 0.0))
+                        .columns([
+                            GridLength::Pixel(COLUNA_CANAL + (agora - de) as f64 * por_segundo - 4.0),
+                            GridLength::Pixel(8.0),
+                            GridLength::STAR,
+                        ])
+                        .children((
+                            ponto(c.vivo)
+                                .grid_column(1)
+                                .margin(Thickness::new(0.0, 32.0, 0.0, 0.0))
+                                .vertical_alignment(VerticalAlignment::Top),
+                            Border::new()
+                                .grid_column(1)
+                                .width(2.0)
+                                .margin(Thickness::new(0.0, 40.0, 0.0, 0.0))
+                                .background(c.vivo),
+                        )),
+                ),
+            );
+        }
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .keyed_children(camadas)
             .into()
     }
 }

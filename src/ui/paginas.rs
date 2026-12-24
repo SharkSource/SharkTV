@@ -2,7 +2,7 @@
 
 use super::cartoes::{self, ALTURA_CANAL, Capa, Fileira, nome_tipo};
 use super::tema::*;
-use super::{Acao, Detalhe, Enviar, Janela, Message, NOTAS, Pagina, Secao, ao, periodos};
+use super::{Acao, Detalhe, Enviar, Janela, Message, NOTAS, ORDENS, Pagina, Secao, ao, periodos};
 use crate::sistema;
 use nucleo::biblioteca::{Conteudo, Titulo};
 use nucleo::dados::{Favorito, Grupo};
@@ -26,19 +26,20 @@ fn margem() -> Thickness {
 
 /// Cabeçalho fixo com o conteúdo rolando embaixo.
 pub fn pagina(nome: &str, filtros: Option<View>, corpo: impl Into<View>) -> View {
+    pagina_com(titulo(nome).into(), filtros, corpo)
+}
+
+fn pagina_com(cabecalho: View, filtros: Option<View>, corpo: impl Into<View>) -> View {
     Grid::new()
         .rows([GridLength::Auto, GridLength::STAR])
         .children((
             StackPanel::new()
-                .spacing(14.0)
-                .margin(Thickness::new(MARGEM, 20.0, MARGEM, 14.0))
+                .spacing(16.0)
+                .margin(Thickness::new(MARGEM, 20.0, MARGEM, 16.0))
                 .keyed_children(
-                    [
-                        Some(keyed("titulo", titulo(nome))),
-                        filtros.map(|f| keyed("filtros", f)),
-                    ]
-                    .into_iter()
-                    .flatten(),
+                    [Some(keyed("titulo", cabecalho)), filtros.map(|f| keyed("filtros", f))]
+                        .into_iter()
+                        .flatten(),
                 ),
             Grid::new().grid_row(1).children((corpo.into(),)),
         ))
@@ -48,7 +49,7 @@ pub fn pagina(nome: &str, filtros: Option<View>, corpo: impl Into<View>) -> View
 /// Recado no meio da página.
 pub fn recado(t: &str, detalhe: &str, c: &Cores) -> View {
     StackPanel::new()
-        .spacing(6.0)
+        .spacing(8.0)
         .horizontal_alignment(HorizontalAlignment::Center)
         .vertical_alignment(VerticalAlignment::Center)
         .max_width(460.0)
@@ -109,27 +110,58 @@ fn capa_favorita(f: &Favorito) -> Option<Capa> {
     })
 }
 
-/// Lista de escolhas que ignora os avisos de quando o próprio app muda as opções.
+/// Campo com a escolha atual; as opções abrem para baixo dele. O ComboBox do WinUI abre por cima do
+/// que está em volta e o menu de um Button, para cima; o de uma barra de menus é o que abre embaixo.
+/// As opções que passam de `cabem` ficam em "Mais".
 pub fn combo(
     nome: &str,
-    largura: f64,
+    (largura, altura): (f64, f64),
     opcoes: Vec<String>,
     atual: usize,
+    cabem: usize,
     e: &Enviar,
     acao: impl Fn(usize) -> Acao + 'static,
 ) -> View {
-    let e = e.clone();
-    ComboBox::new()
+    let total = opcoes.len();
+    let escolhida = opcoes.get(atual).cloned().unwrap_or_default();
+    let mut itens: Vec<MenuItem> = opcoes
+        .into_iter()
+        .enumerate()
+        .map(|(i, o)| MenuItem::item(i, marcada(&o, i == atual)))
+        .collect();
+    if total > cabem + 1 {
+        let resto = itens.split_off(cabem);
+        itens.push(MenuItem::separator("linha"));
+        itens.push(MenuItem::submenu("mais", marcada("Mais", atual >= cabem), resto));
+    }
+    Grid::new()
         .width(largura)
+        .height(altura)
         .horizontal_alignment(HorizontalAlignment::Left)
-        .automation_name(nome)
-        .items_source(opcoes)
-        .selected_index(atual)
-        .on_selection_changed(move |i: Option<usize>| {
-            if let Some(i) = i.filter(|i| *i != atual) {
-                _ = e.send(Message::Acao(acao(i)));
-            }
-        })
+        .children((
+            cartao().corner_radius(4.0),
+            linha(escolhida.as_str(), CORPO)
+                .margin(Thickness::new(12.0, 0.0, 32.0, 0.0))
+                .vertical_alignment(VerticalAlignment::Center),
+            icone(glifo::ABAIXO, 12.0)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .vertical_alignment(VerticalAlignment::Center)
+                .margin(Thickness::new(0.0, 0.0, 12.0, 0.0)),
+            MenuBar::new().height(altura).items((MenuBarItem::new()
+                // Sem título, o componente escreve "Item"; o texto do campo é o de baixo.
+                .title("\u{2003}")
+                .width(largura)
+                .height(altura)
+                .margin(0.0)
+                .automation_name(format!("{nome}: {escolhida}"))
+                .menu(Menu::new(
+                    itens,
+                    e.callback(move |k: Key| {
+                        let i = (0..total).find(|&i| Key::from(i) == k).unwrap_or(0);
+                        Message::Acao(acao(i))
+                    }),
+                )),)),
+        ))
         .into()
 }
 
@@ -162,7 +194,7 @@ fn codificar(t: &str) -> String {
 }
 
 /// `12.301`.
-fn milhar(n: usize) -> String {
+pub fn milhar(n: usize) -> String {
     if n < 1000 {
         n.to_string()
     } else {
@@ -178,6 +210,11 @@ impl Janela {
     /// Largura do conteúdo, descontadas a lateral e as margens.
     pub(super) fn util(&self) -> f64 {
         (self.largura - LATERAL - MARGEM * 2.0 - 1.0).max(300.0)
+    }
+
+    /// Opções que cabem em um menu aberto debaixo dos filtros.
+    fn cabem(&self) -> usize {
+        (((self.altura - 270.0) / 36.0) as usize).clamp(6, 14)
     }
 
     pub(super) fn corpo(&self, e: &Enviar) -> View {
@@ -224,7 +261,7 @@ impl Janela {
             total: itens.len(),
             por_vez: n,
             inicio: self.viradas.get(chave).copied().unwrap_or(0),
-            altura: l * 1.5,
+            altura: cartoes::altura_capa(l),
         }
         .montar(e, |i| cartoes::capa(&itens[i], &self.dados, &self.fichas, &c, e))
     }
@@ -235,6 +272,7 @@ impl Janela {
         }
         let c = cores(self.esquema);
         let mut v: Vec<KeyedView> = Vec::new();
+        v.extend(self.destaque(&c, e));
         let continuar = self.continuar();
         if !continuar.is_empty() {
             v.push(self.fileira_de_capas(
@@ -313,7 +351,121 @@ impl Janela {
         if v.is_empty() {
             return self.vazia("Início");
         }
-        rolagem(StackPanel::new().spacing(22.0).margin(margem()).keyed_children(v)).into()
+        rolagem(StackPanel::new().spacing(24.0).margin(margem()).keyed_children(v)).into()
+    }
+
+    /// Um título em alta em tamanho grande; as setas passam pelos primeiros da fileira.
+    fn destaque(&self, c: &Cores, e: &Enviar) -> Option<KeyedView> {
+        let (fila, itens) = self.destaques.first()?;
+        let itens: Vec<&Destaque> = itens
+            .iter()
+            .filter(|d| d.capa.is_some())
+            .filter(|d| {
+                let chave = (d.tipo.eh_serie(), d.titulo.as_str());
+                self.titulos.is_empty() || self.titulos.iter().any(|t| t.chave() == chave)
+            })
+            .take(5)
+            .collect();
+        let i = self
+            .viradas
+            .get("topo")
+            .copied()
+            .unwrap_or(0)
+            .min(itens.len().checked_sub(1)?);
+        let d = itens[i];
+        let extra = self.detalhes.de(d.tipo, &d.titulo);
+        let ano = if d.ano.is_empty() && extra.ano > 0 {
+            extra.ano.to_string()
+        } else {
+            d.ano.clone()
+        };
+        let nome = d.titulo.strip_suffix(&format!(" ({ano})")).unwrap_or(&d.titulo);
+        let info = [
+            nome_tipo(d.tipo).to_string(),
+            ano,
+            self.fichas.generos(d.tipo, &d.titulo).unwrap_or_default(),
+            extra.classificacao().unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let mut textos = vec![
+            keyed("fila", texto(fila, CORPO).foreground(c.fraco)),
+            keyed(
+                "nome",
+                texto(nome, 32.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .max_lines(2)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .text_trimming(TextTrimming::CharacterEllipsis),
+            ),
+            keyed("info", linha(info, CORPO).foreground(c.fraco)),
+        ];
+        if extra.nota > 0 {
+            textos.push(keyed(
+                "nota",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        icone(glifo::ESTRELA, 14.0).foreground(ThemeBrush::Accent),
+                        texto(nota(extra.nota), CORPO).font_weight(FontWeight::SEMI_BOLD),
+                        texto("no TMDB", CORPO).foreground(c.fraco),
+                    )),
+            ));
+        }
+        textos.push(keyed(
+            "botoes",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .margin(Thickness::new(0.0, 12.0, 0.0, 0.0))
+                .children((
+                    Button::new()
+                        .style(ButtonStyle::Accent)
+                        .height(36.0)
+                        .automation_name(format!("Assistir {nome}"))
+                        .on_click(ao(e, Acao::Continuar(d.tipo, d.titulo.clone())))
+                        .content(rotulado(glifo::TOCAR, "Assistir")),
+                    Button::new()
+                        .height(36.0)
+                        .automation_name(format!("Detalhes de {nome}"))
+                        .on_click(ao(e, Acao::Abrir(d.tipo, d.titulo.clone())))
+                        .content("Detalhes"),
+                )),
+        ));
+        let total = itens.len();
+        let seta = |g: &str, dica: &str, para: usize| botao_icone(g, dica, ao(e, Acao::Virar("topo".into(), para)));
+        let passar = StackPanel::new()
+            .grid_column(2)
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .vertical_alignment(VerticalAlignment::Bottom)
+            .children((
+                seta(glifo::ESQUERDA, "Destaque anterior", (i + total - 1) % total),
+                texto(format!("{} de {total}", i + 1), LEGENDA).foreground(c.fraco),
+                seta(glifo::DIREITA, "Próximo destaque", (i + 1) % total),
+            ));
+        Some(keyed(
+            "topo",
+            cartao().padding(16.0).content(
+                Grid::new()
+                    .column_spacing(32.0)
+                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .children((
+                        // Cada pôster é um elemento novo, para o anterior não ficar à vista enquanto carrega.
+                        Grid::new()
+                            .keyed_children([keyed(d.titulo.as_str(), cartoes::capa_grande(&d.capa, nome, 176.0))]),
+                        StackPanel::new()
+                            .grid_column(1)
+                            .spacing(8.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .keyed_children(textos),
+                        passar,
+                    )),
+            ),
+        ))
     }
 
     fn continuar(&self) -> Vec<Capa> {
@@ -344,10 +496,10 @@ impl Janela {
         let c = cores(self.esquema);
         let (fichas, dados, e) = (Rc::clone(&self.fichas), Rc::clone(&self.dados), e.clone());
         rolagem(
-            cartoes::grade(self.versao, itens.len(), n, l * 1.5, move |i| {
+            cartoes::grade(self.versao, itens.len(), n, cartoes::altura_capa(l), move |i| {
                 cartoes::capa(&itens[i], &dados, &fichas, &c, &e)
             })
-            .margin(Thickness::new(MARGEM, 0.0, MARGEM, 10.0)),
+            .margin(Thickness::new(MARGEM, 0.0, MARGEM, 12.0)),
         )
         .into()
     }
@@ -365,7 +517,7 @@ impl Janela {
             .position(|c| *c == self.categoria)
             .map_or(0, |i| i + 1);
         let nomes = self.categorias.clone();
-        let filtro = combo("Categoria", 240.0, opcoes, atual, e, move |i| {
+        let filtro = combo("Categoria", (240.0, 32.0), opcoes, atual, self.cabem(), e, move |i| {
             Acao::Categoria(i.checked_sub(1).map(|i| nomes[i].clone()).unwrap_or_default())
         });
         if self.guia.vazio() {
@@ -414,7 +566,7 @@ impl Janela {
             cartoes::grade(self.versao, quais.len(), n, ALTURA_CANAL, move |i| {
                 cartoes::canal(&canais[quais[i] as usize], &guia, &dados, &c, &e)
             })
-            .margin(Thickness::new(MARGEM, 0.0, MARGEM, 10.0)),
+            .margin(Thickness::new(MARGEM, 0.0, MARGEM, 12.0)),
         )
         .into()
     }
@@ -429,10 +581,10 @@ impl Janela {
         );
         let c = cores(self.esquema);
         rolagem(
-            cartoes::grade(self.versao, quais.len(), n, l * 1.5, move |i| {
+            cartoes::grade(self.versao, quais.len(), n, cartoes::altura_capa(l), move |i| {
                 cartoes::capa(&capa_de(&titulos[quais[i] as usize]), &dados, &fichas, &c, &e)
             })
-            .margin(Thickness::new(MARGEM, 0.0, MARGEM, 10.0)),
+            .margin(Thickness::new(MARGEM, 0.0, MARGEM, 12.0)),
         )
         .into()
     }
@@ -455,8 +607,12 @@ impl Janela {
         let mut linhas: Vec<KeyedView> = Vec::new();
         if tem != 0 {
             let opcoes = [
-                ("Todos", Secao::Todas, u8::MAX),
-                (nome, Secao::Comuns, u8::MAX),
+                (if series { "Todas" } else { "Todos" }, Secao::Todas, u8::MAX),
+                (
+                    if series { "Outras séries" } else { "Outros filmes" },
+                    Secao::Comuns,
+                    u8::MAX,
+                ),
                 ("Animes", Secao::Animes, marca::ANIME),
                 ("Doramas", Secao::Doramas, marca::DORAMA),
                 ("Novelas", Secao::Novelas, marca::NOVELA),
@@ -475,21 +631,30 @@ impl Janela {
         }
         let mut combos: Vec<KeyedView> = Vec::new();
         if !self.generos.is_empty() {
+            // Os mais comuns à vista, em ordem alfabética, e os outros em "Mais".
+            let mut nomes: Vec<&(String, usize)> = self.generos.iter().collect();
+            nomes.sort_by_key(|g| std::cmp::Reverse(g.1));
+            let corte = (self.cabem() - 1).min(nomes.len());
+            nomes[..corte].sort_by_cached_key(|g| normalizar(&g.0));
+            nomes[corte..].sort_by_cached_key(|g| normalizar(&g.0));
+            let nomes: Vec<String> = nomes.into_iter().map(|g| g.0.clone()).collect();
             let opcoes = std::iter::once("Todos os gêneros".to_string())
-                .chain(self.generos.iter().cloned())
+                .chain(nomes.iter().cloned())
                 .collect();
-            let atual = self.generos.iter().position(|g| *g == self.genero).map_or(0, |i| i + 1);
-            let nomes = self.generos.clone();
+            let atual = nomes.iter().position(|g| *g == self.genero).map_or(0, |i| i + 1);
             combos.push(keyed(
                 "genero",
-                combo("Gênero", 200.0, opcoes, atual, e, move |i| {
+                combo("Gênero", (184.0, 32.0), opcoes, atual, self.cabem(), e, move |i| {
                     Acao::Genero(i.checked_sub(1).map(|i| nomes[i].clone()).unwrap_or_default())
                 }),
             ));
         }
         if !self.detalhes.vazio() {
             let anos = periodos().into_iter().map(|p| p.0).collect();
-            combos.push(keyed("ano", combo("Ano", 160.0, anos, self.periodo, e, Acao::Periodo)));
+            combos.push(keyed(
+                "ano",
+                combo("Ano", (152.0, 32.0), anos, self.periodo, self.cabem(), e, Acao::Periodo),
+            ));
             let notas = NOTAS
                 .iter()
                 .map(|n| {
@@ -500,14 +665,19 @@ impl Janela {
                     }
                 })
                 .collect();
-            combos.push(keyed("nota", combo("Nota", 170.0, notas, self.nota, e, Acao::Nota)));
+            combos.push(keyed(
+                "nota",
+                combo("Nota", (152.0, 32.0), notas, self.nota, self.cabem(), e, Acao::Nota),
+            ));
+        }
+        if !self.detalhes.vazio() {
+            let ordens = ORDENS.map(String::from).to_vec();
+            combos.push(keyed(
+                "ordem",
+                combo("Ordem", (184.0, 32.0), ordens, self.ordem, self.cabem(), e, Acao::Ordem),
+            ));
         }
         if !combos.is_empty() {
-            combos.push(keyed(
-                "total",
-                texto(format!("{} títulos", milhar(self.titulos_vistos.len())), LEGENDA)
-                    .foreground(cores(self.esquema).fraco),
-            ));
             linhas.push(keyed(
                 "combos",
                 StackPanel::new()
@@ -516,16 +686,30 @@ impl Janela {
                     .keyed_children(combos),
             ));
         }
+        let cabecalho = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(12.0)
+            .children((
+                titulo(nome),
+                texto(format!("{} títulos", milhar(self.titulos_vistos.len())), CORPO)
+                    .foreground(cores(self.esquema).fraco)
+                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 4.0)),
+            ));
         let filtros = (!linhas.is_empty()).then(|| StackPanel::new().spacing(12.0).keyed_children(linhas).into());
         if self.titulos_vistos.is_empty() {
             let c = cores(self.esquema);
-            return pagina(
-                nome,
+            return pagina_com(
+                cabecalho.into(),
                 filtros,
                 recado("Nenhum título", "Nada combina com estes filtros.", &c),
             );
         }
-        pagina(nome, filtros, self.grade_titulos(Rc::clone(&self.titulos_vistos), e))
+        pagina_com(
+            cabecalho.into(),
+            filtros,
+            self.grade_titulos(Rc::clone(&self.titulos_vistos), e),
+        )
     }
 
     fn grade_radios(&self, quais: Rc<Vec<u32>>, e: &Enviar) -> View {
@@ -536,7 +720,7 @@ impl Janela {
             cartoes::grade(self.versao, quais.len(), n, ALTURA_CANAL, move |i| {
                 cartoes::radio(&radios[quais[i] as usize], &dados, &c, &e)
             })
-            .margin(Thickness::new(MARGEM, 0.0, MARGEM, 10.0)),
+            .margin(Thickness::new(MARGEM, 0.0, MARGEM, 12.0)),
         )
         .into()
     }
@@ -585,11 +769,12 @@ impl Janela {
                     .on_text_changed(e.callback(|t: Rc<str>| Message::Acao(Acao::FiltroFavoritos(t.to_string())))),
                 combo(
                     "Ordem",
-                    200.0,
+                    (200.0, 32.0),
                     ["Mais recentes", "Nome, de A a Z", "Ano, do mais novo"]
                         .map(String::from)
                         .to_vec(),
                     self.ordem_favoritos,
+                    self.cabem(),
                     e,
                     Acao::OrdemFavoritos,
                 ),
@@ -694,7 +879,16 @@ impl Janela {
                 v.push(self.fileira_de_capas(chave, nome, None, &itens, e));
             }
         }
-        rolagem(StackPanel::new().spacing(22.0).margin(margem()).keyed_children(v)).into()
+        pagina(
+            &format!("Resultados para “{}”", self.busca.trim()),
+            None,
+            rolagem(
+                StackPanel::new()
+                    .spacing(24.0)
+                    .margin(Thickness::new(MARGEM, 0.0, MARGEM, 24.0))
+                    .keyed_children(v),
+            ),
+        )
     }
 
     pub(super) fn pagina_do_titulo(&self, d: &Detalhe, e: &Enviar) -> View {
@@ -804,15 +998,9 @@ impl Janela {
             let copia = nomes.clone();
             botoes.push(keyed(
                 "versao",
-                ComboBox::new()
-                    .height(36.0)
-                    .min_width(140.0)
-                    .automation_name("Versão")
-                    .items_source(nomes)
-                    .selected_index(i)
-                    .on_selection_changed(e.callback(move |i: Option<usize>| {
-                        super::Message::Acao(Acao::Versao(copia[i.unwrap_or(0)].clone()))
-                    })),
+                combo("Versão", (144.0, 36.0), nomes, i, 10, e, move |i| {
+                    Acao::Versao(copia[i].clone())
+                }),
             ));
         }
 
@@ -859,13 +1047,13 @@ impl Janela {
                 .keyed_children(botoes),
         ));
         let topo = Grid::new()
-            .column_spacing(28.0)
+            .column_spacing(32.0)
             .columns([GridLength::Auto, GridLength::STAR])
             .children((
-                cartoes::capa_grande(&imagem, &d.capa.nome).vertical_alignment(VerticalAlignment::Top),
+                cartoes::capa_grande(&imagem, &d.capa.nome, 224.0).vertical_alignment(VerticalAlignment::Top),
                 StackPanel::new()
                     .grid_column(1)
-                    .spacing(10.0)
+                    .spacing(12.0)
                     .vertical_alignment(VerticalAlignment::Center)
                     .keyed_children(textos),
             ));
@@ -969,7 +1157,7 @@ impl Janela {
                 }
                 let visto = self.dados.eh_visto(d.capa.tipo, &d.capa.nome, Some(onde));
                 let marca = botao_icone(
-                    glifo::VISTO,
+                    if visto { glifo::ANEL_VISTO } else { glifo::ANEL },
                     &format!("{} como visto: {nome}", if visto { "Desmarcar" } else { "Marcar" }),
                     ao(e, Acao::Visto(d.capa.tipo, d.capa.nome.clone(), Some(onde), !visto)),
                 );
@@ -987,7 +1175,7 @@ impl Janela {
                                 texto(ep.numero.to_string(), CORPO).foreground(c.fraco),
                                 StackPanel::new()
                                     .grid_column(1)
-                                    .spacing(6.0)
+                                    .spacing(8.0)
                                     .vertical_alignment(VerticalAlignment::Center)
                                     .keyed_children(meio),
                                 icone(glifo::TOCAR, 14.0).grid_column(2),
@@ -1002,7 +1190,7 @@ impl Janela {
                             linha,
                             Grid::new()
                                 .grid_column(1)
-                                .opacity(if visto { 1.0 } else { 0.35 })
+                                .opacity(if visto { 1.0 } else { 0.6 })
                                 .vertical_alignment(VerticalAlignment::Center)
                                 .children((marca,)),
                         )),
@@ -1014,13 +1202,15 @@ impl Janela {
                 .eh_visto(d.capa.tipo, &d.capa.nome, Some((x.temporada, x.numero)))
         });
         StackPanel::new()
-            .spacing(10.0)
+            .spacing(12.0)
             .children((
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
-                        combo("Temporada", 180.0, nomes, i, e, move |i| Acao::Temporada(copia[i])),
+                        combo("Temporada", (184.0, 32.0), nomes, i, 10, e, move |i| {
+                            Acao::Temporada(copia[i])
+                        }),
                         Button::new()
                             .height(32.0)
                             .on_click(ao(e, Acao::TemporadaVista(!toda)))

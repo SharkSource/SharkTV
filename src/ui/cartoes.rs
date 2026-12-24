@@ -1,19 +1,38 @@
 //! Cartões e fileiras no estilo da Microsoft Store.
 
 use super::tema::*;
-use super::{Acao, Enviar, ao};
+use super::{Acao, Enviar, Message, ao};
 use crate::sistema;
 use nucleo::dados::{Dados, Favorito, Grupo};
 use nucleo::formato::Canal;
 use nucleo::formato::acervo::{Fichas, TipoTitulo};
 use nucleo::formato::catalogo::Radio;
 use nucleo::formato::guia::Guia;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use windows_reactor::*;
 
 /// Largura ideal de uma capa; a real se ajusta para preencher a linha.
 const LARGURA_CAPA: f64 = 150.0;
 const LARGURA_CANAL: f64 = 172.0;
 pub const ALTURA_CANAL: f64 = 172.0;
+/// Nome em até duas linhas e o detalhe, embaixo do pôster.
+const TEXTO_CAPA: f64 = 64.0;
+
+/// Altura do cartão de capa com esta largura.
+pub fn altura_capa(largura: f64) -> f64 {
+    largura * 1.5 + TEXTO_CAPA
+}
+
+thread_local! {
+    /// Logos que não abriram; no lugar deles aparecem as iniciais.
+    static FALHAS: RefCell<HashSet<String>> = RefCell::default();
+}
+
+/// `true` na primeira vez que a imagem falha.
+pub fn falhou(url: String) -> bool {
+    FALHAS.with_borrow_mut(|f| f.insert(url))
+}
 
 /// Quantas colunas cabem e a largura de cada uma.
 pub fn colunas(util: f64, ideal: f64) -> (usize, f64) {
@@ -54,7 +73,7 @@ fn imagem(url: &Option<String>, modo: Stretch) -> Option<Image> {
     Image::new().source(url.as_deref()?).ok().map(|i| i.stretch(modo))
 }
 
-/// Coração no canto do cartão.
+/// Coração no canto do cartão: discreto até ser marcado.
 fn coracao(e: &Enviar, marcado: bool, f: Favorito, sobre_imagem: bool) -> View {
     let nome = if marcado {
         "Remover dos favoritos"
@@ -62,12 +81,18 @@ fn coracao(e: &Enviar, marcado: bool, f: Favorito, sobre_imagem: bool) -> View {
         "Adicionar aos favoritos"
     };
     let g = if marcado { glifo::CORACAO_CHEIO } else { glifo::CORACAO };
-    no_canto(e, g, nome, Acao::Favoritar(f), sobre_imagem)
+    let forca = match (marcado, sobre_imagem) {
+        (true, _) => 1.0,
+        // Sobre um pôster claro, menos que isto não se vê.
+        (false, true) => 0.7,
+        (false, false) => 0.5,
+    };
+    no_canto(e, g, nome, Acao::Favoritar(f), sobre_imagem, forca)
 }
 
 /// Botão redondo no canto de cima do cartão.
-fn no_canto(e: &Enviar, g: &str, nome: &str, a: Acao, sobre_imagem: bool) -> View {
-    let desenho = icone(g, 14.0);
+fn no_canto(e: &Enviar, g: &str, nome: &str, a: Acao, sobre_imagem: bool, forca: f64) -> View {
+    let desenho = icone(g, 12.0);
     let desenho = if sobre_imagem {
         desenho.foreground(BRANCO)
     } else {
@@ -75,18 +100,19 @@ fn no_canto(e: &Enviar, g: &str, nome: &str, a: Acao, sobre_imagem: bool) -> Vie
     };
     Border::new()
         .background(if sobre_imagem { VEU } else { Color::transparent() })
-        .corner_radius(16.0)
-        .width(32.0)
-        .height(32.0)
-        .margin(6.0)
+        .opacity(forca)
+        .corner_radius(14.0)
+        .width(28.0)
+        .height(28.0)
+        .margin(8.0)
         .horizontal_alignment(HorizontalAlignment::Right)
         .vertical_alignment(VerticalAlignment::Top)
         .content(
             Button::new()
                 .style(ButtonStyle::Subtle)
-                .resource_overrides(ResourceOverrides::new().set("ControlCornerRadius", CornerRadius::uniform(16.0)))
-                .width(32.0)
-                .height(32.0)
+                .resource_overrides(ResourceOverrides::new().set("ControlCornerRadius", CornerRadius::uniform(14.0)))
+                .width(28.0)
+                .height(28.0)
                 .padding(0.0)
                 .automation_name(nome)
                 .on_click(ao(e, a))
@@ -132,42 +158,26 @@ pub fn capa(c: &Capa, dados: &Dados, fichas: &Fichas, cores: &Cores, e: &Enviar)
     let nome = c.nome.strip_suffix(&format!(" ({})", c.ano)).unwrap_or(&c.nome);
     let grupo = Grupo::Titulo(c.tipo);
     let mut camadas: Vec<KeyedView> = Vec::with_capacity(4);
-    if let Some(i) = imagem(&url, Stretch::UniformToFill) {
-        camadas.push(keyed(
-            format!("i:{}", url.as_deref().unwrap_or("")),
-            i.horizontal_alignment(HorizontalAlignment::Center)
-                .vertical_alignment(VerticalAlignment::Center),
-        ));
-    }
-    camadas.push(keyed(
-        "texto",
-        Border::new()
-            .background(VEU)
-            .vertical_alignment(VerticalAlignment::Bottom)
-            .padding(Thickness::new(12.0, 8.0, 12.0, 12.0))
-            .content(StackPanel::new().spacing(2.0).children((
-                linha(nome, CORPO).font_weight(FontWeight::SEMI_BOLD).foreground(BRANCO),
-                linha(detalhe, LEGENDA).foreground(Color::rgb(0xe0, 0xe0, 0xe0)),
-            ))),
-    ));
     if dados.eh_visto(c.tipo, &c.nome, None) {
         camadas.push(keyed(
             "visto",
             Border::new()
                 .background(VEU)
-                .corner_radius(16.0)
-                .width(32.0)
-                .height(32.0)
-                .margin(6.0)
+                .corner_radius(14.0)
+                .width(28.0)
+                .height(28.0)
+                .margin(8.0)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .vertical_alignment(VerticalAlignment::Top)
-                .content(icone(glifo::VISTO, 14.0).foreground(BRANCO).automation_name("Visto")),
+                .content(icone(glifo::VISTO, 12.0).foreground(BRANCO).automation_name("Visto")),
         ));
     }
     if let Some(p) = c.progresso {
         camadas.push(keyed(
             "progresso",
-            barra(p, cores).vertical_alignment(VerticalAlignment::Bottom),
+            barra(p, cores)
+                .margin(8.0)
+                .vertical_alignment(VerticalAlignment::Bottom),
         ));
     }
     let f = Favorito {
@@ -176,20 +186,30 @@ pub fn capa(c: &Capa, dados: &Dados, fichas: &Fichas, cores: &Cores, e: &Enviar)
         ano: c.ano.clone(),
         capa: url.clone(),
     };
+    let abrir = if c.progresso.is_some() {
+        Acao::Continuar(c.tipo, c.nome.clone())
+    } else {
+        Acao::Abrir(c.tipo, c.nome.clone())
+    };
+    let cartaz = Grid::new()
+        .rows([GridLength::STAR, GridLength::Pixel(TEXTO_CAPA)])
+        .children((
+            poster(&url, nome, 28.0, camadas),
+            StackPanel::new()
+                .grid_row(1)
+                .margin(Thickness::new(4.0, 8.0, 4.0, 0.0))
+                .children((
+                    texto(nome, CORPO)
+                        .line_height(20.0)
+                        .max_lines(2)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                    linha(detalhe, LEGENDA).foreground(cores.fraco),
+                )),
+        ));
     Grid::new()
         .children((
-            cartao().content(superficie(
-                nome,
-                ao(
-                    e,
-                    if c.progresso.is_some() {
-                        Acao::Continuar(c.tipo, c.nome.clone())
-                    } else {
-                        Acao::Abrir(c.tipo, c.nome.clone())
-                    },
-                ),
-                Grid::new().keyed_children(camadas),
-            )),
+            superficie(nome, ao(e, abrir), cartaz),
             if c.progresso.is_some() {
                 no_canto(
                     e,
@@ -197,6 +217,7 @@ pub fn capa(c: &Capa, dados: &Dados, fichas: &Fichas, cores: &Cores, e: &Enviar)
                     "Remover de Continuar assistindo",
                     Acao::Esquecer(c.tipo, c.nome.clone()),
                     true,
+                    0.7,
                 )
             } else {
                 coracao(e, dados.eh_favorito(grupo, &c.nome), f, true)
@@ -205,28 +226,38 @@ pub fn capa(c: &Capa, dados: &Dados, fichas: &Fichas, cores: &Cores, e: &Enviar)
         .into()
 }
 
-/// Capa da página do título.
-pub fn capa_grande(url: &Option<String>, nome: &str) -> Border {
+/// O pôster e o que vai por cima dele. As iniciais ficam atrás, para quando a imagem não vem.
+fn poster(url: &Option<String>, nome: &str, letra: f64, sobre: Vec<KeyedView>) -> Border {
     let mut v = vec![keyed(
         "letras",
-        texto(iniciais(nome), 48.0)
+        texto(iniciais(nome), letra)
             .horizontal_alignment(HorizontalAlignment::Center)
             .opacity(0.5),
     )];
     if let Some(i) = imagem(url, Stretch::UniformToFill) {
         v.push(keyed(
-            "imagem",
+            format!("i:{}", url.as_deref().unwrap_or("")),
             i.horizontal_alignment(HorizontalAlignment::Center)
                 .vertical_alignment(VerticalAlignment::Center),
         ));
     }
-    cartao()
-        .width(220.0)
-        .height(330.0)
-        .content(Grid::new().keyed_children(v))
+    v.extend(sobre);
+    cartao().content(Grid::new().keyed_children(v))
 }
 
+/// Capa da página do título e do destaque; a altura segue a proporção de um pôster.
+pub fn capa_grande(url: &Option<String>, nome: &str, largura: f64) -> Border {
+    poster(url, nome, largura * 0.22, Vec::new())
+        .width(largura)
+        .height(largura * 1.5)
+}
+
+/// `104` para "104 FM Natal", `CA` para "Canal Atlântico".
 fn iniciais(nome: &str) -> String {
+    let primeira = nome.split_whitespace().next().unwrap_or("");
+    if primeira.starts_with(|c: char| c.is_ascii_digit()) && primeira.len() <= 5 {
+        return primeira.to_uppercase();
+    }
     nome.split_whitespace()
         .take(2)
         .filter_map(|p| p.chars().next())
@@ -235,7 +266,11 @@ fn iniciais(nome: &str) -> String {
 }
 
 /// Logo do canal ou, sem ele, as iniciais.
-pub fn logo(url: &Option<String>, nome: &str, tamanho: f64) -> Grid {
+pub fn logo(url: &Option<String>, nome: &str, tamanho: f64, e: &Enviar) -> Grid {
+    let url = url
+        .as_ref()
+        .filter(|u| FALHAS.with_borrow(|f| !f.contains(u.as_str())))
+        .cloned();
     let mut v = vec![keyed(
         "letras",
         texto(iniciais(nome), tamanho * 0.36)
@@ -243,8 +278,12 @@ pub fn logo(url: &Option<String>, nome: &str, tamanho: f64) -> Grid {
             .horizontal_alignment(HorizontalAlignment::Center)
             .opacity(if url.is_some() { 0.0 } else { 0.7 }),
     )];
-    if let Some(i) = imagem(url, Stretch::Uniform) {
-        v.push(keyed(url.as_deref().unwrap_or(""), i));
+    if let Some(i) = imagem(&url, Stretch::Uniform) {
+        let (envio, u) = (e.clone(), url.clone().unwrap_or_default());
+        v.push(keyed(
+            url.as_deref().unwrap_or(""),
+            i.on_failed(move || _ = envio.send(Message::ImagemFalhou(u.clone()))),
+        ));
     }
     Grid::new().width(tamanho * 1.5).height(tamanho).keyed_children(v)
 }
@@ -260,9 +299,11 @@ pub fn canal(c: &Canal, guia: &Guia, dados: &Dados, cores: &Cores, e: &Enviar) -
         keyed("nome", linha(&c.nome, CORPO).font_weight(FontWeight::SEMI_BOLD)),
         keyed("programa", linha(texto, LEGENDA).foreground(cores.fraco)),
     ];
-    if let Some(a) = andamento {
-        base.push(keyed("barra", barra(a, cores)));
-    }
+    // Sem programa, a barra continua ocupando o lugar, para os nomes da linha ficarem na mesma altura.
+    base.push(keyed(
+        "barra",
+        barra(andamento.unwrap_or(0.0), cores).opacity(if andamento.is_some() { 1.0 } else { 0.0 }),
+    ));
     quadro(
         &c.nome,
         &c.logo,
@@ -320,7 +361,7 @@ fn quadro(
                 nome,
                 ao(e, acao),
                 Grid::new().rows([GridLength::STAR, GridLength::Auto]).children((
-                    logo(url, nome, 56.0).horizontal_alignment(HorizontalAlignment::Center),
+                    logo(url, nome, 56.0, e).horizontal_alignment(HorizontalAlignment::Center),
                     StackPanel::new()
                         .grid_row(1)
                         .spacing(4.0)
@@ -416,8 +457,8 @@ impl Fileira<'_> {
         let itens = (inicio..(inicio + self.por_vez).min(self.total)).collect::<Vec<_>>();
         keyed(
             self.chave,
-            StackPanel::new().spacing(10.0).children((
-                Grid::new().height(34.0).keyed_children(cab),
+            StackPanel::new().spacing(12.0).children((
+                Grid::new().height(32.0).keyed_children(cab),
                 linha_de(self.por_vez, self.altura, itens.into_iter().map(|i| (i, item(i)))),
             )),
         )
@@ -468,5 +509,7 @@ mod testes {
         assert!((l * 7.0 + VAO * 6.0 - 1288.0).abs() < 0.01);
         assert_eq!(colunas(100.0, 150.0).0, 2);
         assert_eq!(iniciais("canal atlântico sul"), "CA");
+        assert_eq!(iniciais("104 FM Natal"), "104");
+        assert_eq!(iniciais("102.3 FM"), "102.3");
     }
 }

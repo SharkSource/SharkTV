@@ -306,6 +306,7 @@ pub struct Detalhe {
     pub ano: u16,
     /// Nota do TMDB vezes 10; 0 quando não há.
     pub nota: u8,
+    pub popular: u16,
     /// Idade mínima; 0 é livre.
     pub idade: Option<u8>,
     pais: [u8; 2],
@@ -397,6 +398,7 @@ impl Detalhes {
                 Detalhe {
                     ano: campo(2).parse().unwrap_or(0),
                     nota: campo(3).parse::<f32>().map_or(0, |n| (n * 10.0).round() as u8),
+                    popular: campo(5).parse::<f32>().map_or(0, |n| n as u16),
                     idade: match campo(4) {
                         "L" => Some(0),
                         t => t.parse().ok(),

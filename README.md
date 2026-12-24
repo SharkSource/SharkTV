@@ -35,8 +35,8 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 
 - **Ao vivo**: canais por categoria e guia de programação em grade.
 - **Filmes e séries**: animes, doramas, novelas e infantil em abas próprias; filtros de gênero, ano e
-  nota; nota do IMDb, classificação e país na página de cada título.
-- **Eventos**: jogos do dia com placar e o canal da sua lista que passa cada um.
+  nota; ordem por popularidade, nome, ano ou nota; nota do IMDb, classificação e país na página de cada título.
+- **Eventos**: jogos do dia por horário, com placar e o canal da sua lista que passa cada um.
 - **Continuar assistindo**, favoritos e episódios vistos.
 - **Player**: decodificação pela placa de vídeo, legendas com tamanho e cor, velocidade de 0,5x a 2x,
   troca de áudio e de fonte, preencher a tela e teclas de mídia do Windows.

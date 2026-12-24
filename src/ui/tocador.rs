@@ -619,14 +619,13 @@ impl Janela {
 
     /// Faixas de legenda e a aparência delas.
     fn menu_de_legendas(&self, t: &Tocador, e: &Enviar) -> View {
-        let marcar = |n: &str, sim: bool| if sim { format!("✓  {n}") } else { n.to_string() };
         let atual = self.dados.legenda.clone();
         let mut acoes = vec![Controle::Legenda(None)];
-        let mut itens = vec![MenuItem::item(0usize, marcar("Desligada", t.estado.legenda.is_none()))];
+        let mut itens = vec![MenuItem::item(0usize, marcada("Desligada", t.estado.legenda.is_none()))];
         for l in &t.estado.legendas {
             itens.push(MenuItem::item(
                 acoes.len(),
-                marcar(&l.nome, t.estado.legenda == Some(l.id)),
+                marcada(&l.nome, t.estado.legenda == Some(l.id)),
             ));
             acoes.push(Controle::Legenda(Some(l.id)));
         }
@@ -634,7 +633,7 @@ impl Janela {
         for (nome, opcoes, escolhida) in [("Tamanho", TAMANHOS, atual.tamanho), ("Cor", CORES, atual.cor)] {
             let mut sub = Vec::new();
             for (i, o) in (0u8..).zip(opcoes) {
-                sub.push(MenuItem::item(acoes.len(), marcar(o, i == escolhida)));
+                sub.push(MenuItem::item(acoes.len(), marcada(o, i == escolhida)));
                 acoes.push(Controle::Aparencia(if nome == "Cor" {
                     Legenda {
                         cor: i,
@@ -742,6 +741,17 @@ impl Janela {
                 ));
             }
         }
+        let mut sinais = vec![keyed(
+            "sinal",
+            texto(t.sinal(), CORPO).foreground(Color::rgb(0xe0, 0xe0, 0xe0)),
+        )];
+        if matches!(t.item, Item::Canal(_)) && t.estado.fase == Fase::Tocando && t.estado.duracao.is_none() {
+            let aviso = StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((ponto(VIVO), texto("Ao vivo", CORPO).foreground(BRANCO)));
+            sinais.insert(0, keyed("vivo", aviso));
+        }
         let topo = Border::new()
             .background(VEU)
             .vertical_alignment(VerticalAlignment::Top)
@@ -752,9 +762,11 @@ impl Janela {
                     .columns([GridLength::STAR, GridLength::Auto])
                     .children((
                         StackPanel::new().spacing(2.0).keyed_children(nomes),
-                        texto(t.sinal(), CORPO)
-                            .foreground(Color::rgb(0xe0, 0xe0, 0xe0))
-                            .grid_column(1),
+                        StackPanel::new()
+                            .grid_column(1)
+                            .orientation(Orientation::Horizontal)
+                            .spacing(16.0)
+                            .keyed_children(sinais),
                     )),
             );
 
@@ -973,7 +985,7 @@ impl Janela {
                             .column_spacing(12.0)
                             .columns([GridLength::Auto, GridLength::STAR])
                             .children((
-                                logo(&c.logo, &c.nome, 34.0),
+                                logo(&c.logo, &c.nome, 32.0, &e),
                                 StackPanel::new()
                                     .grid_column(1)
                                     .vertical_alignment(VerticalAlignment::Center)
@@ -1032,13 +1044,17 @@ impl Janela {
                     .column_spacing(12.0)
                     .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                     .children((
-                        logo(&f.capa, &f.nome, 40.0),
+                        logo(&f.capa, &f.nome, 40.0, e),
                         StackPanel::new()
                             .grid_column(1)
                             .vertical_alignment(VerticalAlignment::Center)
                             .children((
                                 linha(&f.nome, CORPO).font_weight(FontWeight::SEMI_BOLD),
-                                linha(situacao, LEGENDA).foreground(c.fraco),
+                                if t.estado.fase == Fase::Tocando {
+                                    View::from(no_ar(situacao, LEGENDA, c.vivo))
+                                } else {
+                                    linha(situacao, LEGENDA).foreground(c.fraco).into()
+                                },
                             )),
                         StackPanel::new()
                             .grid_column(2)
@@ -1074,7 +1090,7 @@ fn menu(
 ) -> View {
     let itens: Vec<MenuItem> = opcoes
         .enumerate()
-        .map(|(i, (n, atual))| MenuItem::item(i, if atual { format!("✓  {n}") } else { n }))
+        .map(|(i, (n, atual))| MenuItem::item(i, marcada(&n, atual)))
         .collect();
     let acoes = (0..itens.len()).map(acao).collect();
     botao_de_menu(g, nome, itens, e, acoes)

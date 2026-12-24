@@ -9,7 +9,7 @@ pub const SUBTITULO: f64 = 20.0;
 pub const TITULO: f64 = 28.0;
 /// Distância do conteúdo até a borda da página.
 pub const MARGEM: f64 = 36.0;
-pub const VAO: f64 = 14.0;
+pub const VAO: f64 = 16.0;
 pub const LATERAL: f64 = 72.0;
 pub const CANTO: f64 = 8.0;
 
@@ -23,6 +23,8 @@ pub struct Cores {
     pub marcado: Color,
     /// ControlStrongFillColorDefault, o trilho das barras.
     pub trilho: Color,
+    /// Só para o que está no ar agora.
+    pub vivo: Color,
 }
 
 const ESCURO: Cores = Cores {
@@ -30,12 +32,14 @@ const ESCURO: Cores = Cores {
     camada: Color::argb(0x4c, 0x3a, 0x3a, 0x3a),
     marcado: Color::argb(0x0f, 0xff, 0xff, 0xff),
     trilho: Color::argb(0x50, 0xff, 0xff, 0xff),
+    vivo: VIVO,
 };
 const CLARO: Cores = Cores {
     fraco: Color::argb(0x9e, 0x00, 0x00, 0x00),
     camada: Color::argb(0x80, 0xff, 0xff, 0xff),
     marcado: Color::argb(0x0a, 0x00, 0x00, 0x00),
     trilho: Color::argb(0x45, 0x00, 0x00, 0x00),
+    vivo: Color::rgb(0xc4, 0x2b, 0x1c),
 };
 
 pub fn cores(e: ColorScheme) -> Cores {
@@ -50,6 +54,9 @@ pub const PRETO: Color = Color::rgb(0, 0, 0);
 /// Sobre capas e vídeo, igual nos dois temas para o texto branco ser legível.
 pub const VEU: Color = Color::argb(0xb3, 0x10, 0x10, 0x10);
 
+/// Ponto de ao vivo sobre fundo escuro.
+pub const VIVO: Color = Color::rgb(0xff, 0x5a, 0x4f);
+
 /// Glifos da Segoe Fluent Icons.
 pub mod glifo {
     pub const INICIO: &str = "\u{E80F}";
@@ -62,6 +69,7 @@ pub mod glifo {
     pub const CORACAO_CHEIO: &str = "\u{EB52}";
     pub const AJUSTES: &str = "\u{E713}";
     pub const ESQUERDA: &str = "\u{E76B}";
+    pub const ABAIXO: &str = "\u{E70D}";
     pub const DIREITA: &str = "\u{E76C}";
     pub const TOCAR: &str = "\u{E768}";
     pub const PAUSAR: &str = "\u{E769}";
@@ -83,6 +91,8 @@ pub mod glifo {
     pub const VELOCIDADE: &str = "\u{EC4A}";
     pub const PREENCHER: &str = "\u{E799}";
     pub const VISTO: &str = "\u{E73E}";
+    pub const ANEL: &str = "\u{EA3A}";
+    pub const ANEL_VISTO: &str = "\u{EC61}";
     pub const ESTRELA: &str = "\u{E735}";
 }
 
@@ -142,6 +152,24 @@ pub fn rotulado(g: &str, nome: impl AsRef<str>) -> StackPanel {
         ))
 }
 
+/// Marca do que está no ar agora, igual em todo o app.
+pub fn ponto(cor: Color) -> Border {
+    Border::new()
+        .width(8.0)
+        .height(8.0)
+        .corner_radius(4.0)
+        .background(cor)
+        .vertical_alignment(VerticalAlignment::Center)
+}
+
+/// O ponto e um texto ao lado.
+pub fn no_ar(t: impl AsRef<str>, tamanho: f64, cor: Color) -> StackPanel {
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.0)
+        .children((ponto(cor), texto(t, tamanho).font_weight(FontWeight::SEMI_BOLD)))
+}
+
 /// Barra fina de progresso, de 0 a 1.
 pub fn barra(p: f64, c: &Cores) -> Grid {
     let p = p.clamp(0.0, 1.0);
@@ -163,6 +191,11 @@ pub fn cartao() -> Border {
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(1.0)
         .corner_radius(CANTO)
+}
+
+/// Opção de menu; a escolhida leva uma marca e as outras, o mesmo recuo.
+pub fn marcada(nome: &str, sim: bool) -> String {
+    format!("{}\u{2002}{nome}", if sim { "✓" } else { "\u{2003}" })
 }
 
 /// Opções em pílula: poucas escolhas, sempre à vista.

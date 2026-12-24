@@ -21,6 +21,7 @@ use nucleo::formato::{Canal, normalizar};
 use nucleo::jogos::{self, Jogo};
 use nucleo::notas::{self, Info};
 use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -94,6 +95,9 @@ impl Secao {
     }
 }
 
+/// Ordem de Filmes e Séries.
+pub const ORDENS: [&str; 4] = ["Mais populares", "Nome, de A a Z", "Mais novos", "Maior nota"];
+
 /// Nota mínima de cada opção do filtro, vezes 10.
 pub const NOTAS: [u8; 5] = [0, 50, 60, 70, 80];
 
@@ -136,6 +140,8 @@ pub enum Acao {
     Secao(Secao),
     Periodo(usize),
     Nota(usize),
+    Ordem(usize),
+    AbrirFormulario(bool),
     VerGuia(bool),
     /// Começo da grade em segundos desde 1970; 0 segue o relógio.
     HoraDoGuia(i64),
@@ -187,6 +193,9 @@ pub enum Message {
     Exportou(std::result::Result<String, String>),
     Importou(std::result::Result<String, String>),
     Midia(Botao),
+    ImagemFalhou(String),
+    /// Mostra de uma vez as iniciais no lugar das imagens que falharam.
+    Falhas,
     /// O player mudou de fase.
     Player,
     Medida((u32, u32), (f32, f32)),
@@ -314,11 +323,13 @@ pub struct Janela {
     categorias: Vec<String>,
     categoria: String,
     canais_vistos: Rc<Vec<u32>>,
-    generos: Vec<String>,
+    /// Com a quantidade de títulos.
+    generos: Vec<(String, usize)>,
     genero: String,
     secao: Secao,
     periodo: usize,
     nota: usize,
+    ordem: usize,
     titulos_vistos: Rc<Vec<u32>>,
     aba: usize,
     filtro_favoritos: String,
@@ -327,9 +338,12 @@ pub struct Janela {
     guia_inicio: i64,
     eventos: Eventos,
     formulario: Formulario,
+    /// Formulário de lista à vista, mesmo com listas já cadastradas.
+    adicionando: bool,
     chave: String,
 
     midia: Option<Midia>,
+    falhas: Option<ComponentTimer>,
     player: Option<Tocador>,
     pedidos: u32,
 
@@ -378,6 +392,7 @@ impl Component for Janela {
             secao: Secao::Todas,
             periodo: 0,
             nota: 0,
+            ordem: 0,
             titulos_vistos: Rc::default(),
             aba: 0,
             filtro_favoritos: String::new(),
@@ -386,8 +401,10 @@ impl Component for Janela {
             guia_inicio: 0,
             eventos: Eventos::default(),
             formulario: Formulario::default(),
+            adicionando: false,
             chave: String::new(),
             midia: None,
+            falhas: None,
             player: None,
             pedidos: 0,
             janela: 0,
@@ -421,6 +438,7 @@ impl Component for Janela {
                 | Message::Guardar
                 | Message::Pular
                 | Message::Midia(_)
+                | Message::ImagemFalhou(_)
                 | Message::Acao(Acao::Player(_))
                 | Message::Digitou(_)
                 | Message::FocarBusca
@@ -504,6 +522,12 @@ impl Component for Janela {
             Message::Exportou(Ok(onde)) => self.recado(format!("Cópia guardada em {onde}.")),
             Message::Exportou(Err(e)) => self.avisar(format!("Não foi possível guardar a cópia: {e}.")),
             Message::Importou(r) => self.importar(r, context),
+            Message::ImagemFalhou(u) => {
+                if cartoes::falhou(u) {
+                    self.falhas = Some(context.set_timeout(Duration::from_millis(500), Message::Falhas));
+                }
+            }
+            Message::Falhas => self.falhas = None,
             Message::Midia(b) => self.controlar(tocador::do_botao(b), context),
             Message::Player => self.player_mudou(context),
             Message::Medida(p, e) => {
@@ -600,7 +624,7 @@ impl Janela {
         let marca = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(12.0)
-            .margin(Thickness::new(14.0, 0.0, 0.0, 0.0))
+            .margin(Thickness::new(16.0, 0.0, 0.0, 0.0))
             .vertical_alignment(VerticalAlignment::Center)
             .children((
                 Image::new()
@@ -679,12 +703,12 @@ impl Janela {
     }
 
     fn lateral(&self, c: &Cores, e: &Enviar) -> Grid {
-        let atual = if self.pagina == Pagina::Busca {
-            self.antes
+        // Na busca, nenhuma fica marcada.
+        let atual = if self.pagina.volta_ao_inicio() {
+            Pagina::Inicio
         } else {
             self.pagina
         };
-        let atual = if atual.volta_ao_inicio() { Pagina::Inicio } else { atual };
         let botao = |p: Pagina, g: &str, nome: &str| {
             let marcado = atual == p;
             let desenho = icone(g, 20.0);
@@ -695,7 +719,7 @@ impl Janela {
             };
             let rotulo = texto(nome, 11.0).horizontal_alignment(HorizontalAlignment::Center);
             let rotulo = if marcado { rotulo } else { rotulo.foreground(c.fraco) };
-            Grid::new().width(64.0).height(58.0).children((
+            Grid::new().width(64.0).height(60.0).children((
                 Border::new()
                     .background(if marcado { c.marcado } else { Color::transparent() })
                     .corner_radius(4.0),
@@ -714,7 +738,7 @@ impl Janela {
                     .vertical_alignment(VerticalAlignment::Stretch)
                     .automation_name(nome)
                     .on_click(ao(e, Acao::Ir(p)))
-                    .content(StackPanel::new().spacing(5.0).children((desenho, rotulo))),
+                    .content(StackPanel::new().spacing(4.0).children((desenho, rotulo))),
             ))
         };
         let coluna = |v: VerticalAlignment| {
@@ -749,6 +773,7 @@ impl Janela {
                     self.genero.clear();
                     self.filtro_favoritos.clear();
                     self.guia_inicio = 0;
+                    self.adicionando = false;
                 }
                 self.pagina = p;
                 self.antes = p;
@@ -811,6 +836,14 @@ impl Janela {
             Acao::Nota(i) => {
                 self.nota = i;
                 self.filtrar_titulos();
+            }
+            Acao::Ordem(i) => {
+                self.ordem = i;
+                self.filtrar_titulos();
+            }
+            Acao::AbrirFormulario(sim) => {
+                self.adicionando = sim;
+                self.formulario = Formulario::default();
             }
             Acao::VerGuia(sim) => self.guia_aberto = sim,
             Acao::HoraDoGuia(t) => self.guia_inicio = t,
@@ -883,6 +916,7 @@ impl Janela {
             Acao::AdicionarLista => {
                 if let Some(l) = self.formulario.lista() {
                     self.formulario = Formulario::default();
+                    self.adicionando = false;
                     self.mudar_dados(|d| {
                         if !d.listas.contains(&l) {
                             d.listas.push(l);
@@ -1096,12 +1130,40 @@ impl Janela {
                 v.push(i as u32);
             }
         }
-        self.generos = contagem.into_keys().collect();
-        self.generos.sort_by_cached_key(|g| normalizar(g));
-        if !self.genero.is_empty() && !self.generos.contains(&self.genero) {
+        self.generos = contagem.into_iter().collect();
+        if !self.genero.is_empty() && !self.generos.iter().any(|g| g.0 == self.genero) {
             // O gênero era da outra página.
             self.genero.clear();
             return self.filtrar_titulos();
+        }
+        // A lista já vem por nome, e as ordenações mantêm isso nos empates.
+        let detalhe = |i: &u32| {
+            let t = &self.titulos[*i as usize];
+            (t, self.detalhes.de(t.tipo, &t.nome))
+        };
+        match self.ordem {
+            0 => {
+                // Versões da mesma obra têm a mesma popularidade: só a de nome mais curto fica na frente.
+                let mut vistas: HashMap<u32, u16> = HashMap::new();
+                v.sort_by_cached_key(|i| {
+                    let (t, d) = detalhe(i);
+                    (Reverse(d.popular), t.nome.len())
+                });
+                v.sort_by_cached_key(|i| {
+                    let (t, d) = detalhe(i);
+                    let vezes = match self.fichas.codigo(t.tipo, &t.nome) {
+                        Some(c) => vistas.entry(c).and_modify(|n| *n += 1).or_insert(1),
+                        None => &mut 1,
+                    };
+                    Reverse(d.popular / (*vezes).pow(2).max(1))
+                });
+            }
+            2 => v.sort_by_cached_key(|i| {
+                let (t, d) = detalhe(i);
+                Reverse(t.ano.parse().unwrap_or(d.ano))
+            }),
+            3 => v.sort_by_cached_key(|i| Reverse(detalhe(i).1.nota)),
+            _ => {}
         }
         self.titulos_vistos = Rc::new(v);
     }

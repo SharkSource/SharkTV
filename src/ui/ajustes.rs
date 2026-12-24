@@ -1,6 +1,6 @@
 //! Listas, qualidade e privacidade.
 
-use super::paginas::combo;
+use super::paginas::{combo, milhar};
 use super::tema::*;
 use super::tocador::{CORES, TAMANHOS};
 use super::{Acao, Enviar, Janela, Message, ao};
@@ -70,7 +70,7 @@ fn campo(
     e: &Enviar,
     mudar: impl Fn(String) -> Formulario + 'static,
 ) -> StackPanel {
-    StackPanel::new().spacing(6.0).children((
+    StackPanel::new().spacing(8.0).children((
         texto(rotulo, CORPO),
         TextBox::new()
             .automation_name(rotulo)
@@ -151,17 +151,32 @@ impl Janela {
                 .foreground(c.fraco)
                 .text_wrapping(TextWrapping::Wrap),
         ));
-        v.push(keyed(
+        let mut botoes = vec![keyed(
             "adicionar",
             Button::new()
                 .style(ButtonStyle::Accent)
                 .is_enabled(f.lista().is_some())
                 .on_click(ao(e, Acao::AdicionarLista))
                 .content("Adicionar lista"),
+        )];
+        if self.adicionando {
+            botoes.push(keyed(
+                "cancelar",
+                Button::new()
+                    .on_click(ao(e, Acao::AbrirFormulario(false)))
+                    .content("Cancelar"),
+            ));
+        }
+        v.push(keyed(
+            "botoes",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .keyed_children(botoes),
         ));
         cartao()
             .padding(20.0)
-            .content(StackPanel::new().spacing(14.0).keyed_children(v))
+            .content(StackPanel::new().spacing(16.0).keyed_children(v))
             .into()
     }
 
@@ -220,7 +235,7 @@ impl Janela {
         let grupo = |t: &str| {
             texto(t, SUBTITULO)
                 .font_weight(FontWeight::SEMI_BOLD)
-                .margin(Thickness::new(0.0, 14.0, 0.0, 0.0))
+                .margin(Thickness::new(0.0, 16.0, 0.0, 0.0))
                 .automation_heading_level(AutomationHeadingLevel::Level2)
         };
         let opcao = |nome: &str, detalhe: &str, controle: View| {
@@ -259,9 +274,9 @@ impl Janela {
             } else {
                 format!(
                     "{} canais, {} filmes e séries, {} rádios",
-                    self.canais.len(),
-                    self.titulos.len(),
-                    self.radios.len()
+                    milhar(self.canais.len()),
+                    milhar(self.titulos.len()),
+                    milhar(self.radios.len())
                 )
             };
             v.push(keyed(
@@ -277,7 +292,21 @@ impl Janela {
                 ),
             ));
         }
-        v.push(keyed("nova", self.adicionar(e)));
+        if self.dados.listas.is_empty() || self.adicionando {
+            v.push(keyed("nova", self.adicionar(e)));
+        } else {
+            v.push(keyed(
+                "outra",
+                opcao(
+                    "Outra lista",
+                    "Saimo TV, link M3U ou Xtream, ou um arquivo do computador.",
+                    Button::new()
+                        .on_click(ao(e, Acao::AbrirFormulario(true)))
+                        .content("Adicionar lista")
+                        .into(),
+                ),
+            ));
+        }
         v.push(keyed("reproducao", grupo("Reprodução")));
         let atual = ALTURAS
             .iter()
@@ -288,15 +317,15 @@ impl Janela {
             opcao(
                 "Qualidade máxima",
                 "Usada quando o canal oferece mais de uma. Vale a partir do próximo vídeo.",
-                ComboBox::new()
-                    .min_width(220.0)
-                    .automation_name("Qualidade máxima")
-                    .items_source(ALTURAS.map(|a| a.1.to_string()))
-                    .selected_index(atual)
-                    .on_selection_changed(
-                        e.callback(|i: Option<usize>| Message::Acao(Acao::Altura(ALTURAS[i.unwrap_or(2)].0))),
-                    )
-                    .into(),
+                combo(
+                    "Qualidade máxima",
+                    (224.0, 32.0),
+                    ALTURAS.map(|a| a.1.to_string()).to_vec(),
+                    atual,
+                    10,
+                    e,
+                    |i| Acao::Altura(ALTURAS[i].0),
+                ),
             ),
         ));
         let l = &self.dados.legenda;
@@ -322,7 +351,7 @@ impl Janela {
                 opcao(
                     nome,
                     "Também muda no botão de legendas do player.",
-                    combo(nome, 220.0, opcoes, usize::from(atual), e, mudar),
+                    combo(nome, (224.0, 32.0), opcoes, usize::from(atual), 10, e, mudar),
                 ),
             ));
         }
@@ -330,7 +359,7 @@ impl Janela {
         v.push(keyed(
             "tmdb",
             cartao().padding(Thickness::xy(16.0, 12.0)).content(
-                StackPanel::new().spacing(10.0).children((
+                StackPanel::new().spacing(12.0).children((
                     texto("Chave do TMDB, para sinopses em português", CORPO),
                     texto(
                         "As notas do IMDb funcionam sem chave. Para as sinopses, crie uma conta gratuita no TMDB, peça uma chave de API e cole aqui. Ela fica cifrada neste computador.",
@@ -407,7 +436,7 @@ impl Janela {
             "versao",
             texto(concat!("SharkTV ", env!("CARGO_PKG_VERSION")), LEGENDA)
                 .foreground(c.fraco)
-                .margin(Thickness::new(0.0, 14.0, 0.0, 0.0)),
+                .margin(Thickness::new(0.0, 16.0, 0.0, 0.0)),
         ));
         v.push(keyed(
             "creditos",

@@ -1,6 +1,5 @@
-//! Jogos do dia, com placar e o canal da lista que passa cada um.
+//! Jogos do dia em ordem de horário, com placar e o canal da lista que passa cada um.
 
-use super::cartoes::{self, colunas};
 use super::paginas::{carregando, pagina, recado, rolagem};
 use super::tema::*;
 use super::{Acao, Enviar, Janela, Message, ao};
@@ -9,136 +8,163 @@ use nucleo::jogos::{Jogo, Situacao, Time};
 use std::rc::Rc;
 use windows_reactor::*;
 
-const LARGURA_JOGO: f64 = 320.0;
-const ALTURA_JOGO: f64 = 188.0;
-/// Botões de canal que cabem em um cartão.
+const LINHA_JOGO: f64 = 64.0;
+/// Botões de canal que cabem em uma linha.
 const CANAIS: usize = 2;
 
-/// Aba em que o jogo aparece; `None` para os de outros dias.
-fn aba(j: &Jogo, hoje: i64) -> Option<usize> {
-    let dia = sistema::dia(j.inicio) - hoje;
-    match j.situacao {
-        Situacao::AoVivo => Some(0),
-        Situacao::Agendado if dia == 0 => Some(1),
-        Situacao::Agendado if dia == 1 => Some(2),
-        Situacao::Encerrado if dia == 0 => Some(3),
-        _ => None,
-    }
+/// Linha da lista: o nome de um grupo ou um jogo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Linha {
+    Grupo(&'static str),
+    Jogo(u32),
 }
 
-fn time(t: &Time, com_placar: bool) -> Grid {
-    let escudo: View = match t.escudo.as_deref().and_then(|u| Image::new().source(u).ok()) {
-        Some(i) => i.stretch(Stretch::Uniform).width(26.0).height(26.0).into(),
-        None => Border::new()
-            .width(26.0)
-            .height(26.0)
-            .corner_radius(13.0)
-            .background(ThemeBrush::CardStroke)
-            .content(
-                texto(t.nome.chars().next().unwrap_or(' ').to_string(), LEGENDA)
-                    .horizontal_alignment(HorizontalAlignment::Center),
-            )
-            .into(),
-    };
-    Grid::new()
-        .column_spacing(10.0)
-        .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-        .children((
-            Grid::new().children((escudo,)),
-            linha(&t.nome, CORPO).grid_column(1),
-            texto(if com_placar { t.placar.as_str() } else { "" }, SUBTITULO)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .grid_column(2),
-        ))
-}
-
-fn cartao_do_jogo(j: &Jogo, c: &Cores, e: &Enviar) -> View {
-    let quando = match j.situacao {
-        Situacao::AoVivo if j.tempo.is_empty() => "Ao vivo".to_string(),
-        Situacao::AoVivo => format!("Ao vivo · {}", j.tempo),
-        Situacao::Agendado => sistema::hora(j.inicio),
-        Situacao::Encerrado => "Encerrado".into(),
-    };
-    let selo = texto(quando, LEGENDA).font_weight(FontWeight::SEMI_BOLD).grid_column(1);
-    let selo = if j.situacao == Situacao::AoVivo {
-        selo.foreground(ThemeBrush::Accent)
-    } else {
-        selo
-    };
-    let com_placar = j.situacao != Situacao::Agendado;
-    let base: View = if j.canais.is_empty() {
-        texto("Fora dos canais da sua lista", LEGENDA)
-            .foreground(c.fraco)
-            .into()
-    } else if j.situacao == Situacao::Encerrado {
-        linha(format!("Passou em {}", j.canais.join(", ")), LEGENDA)
-            .foreground(c.fraco)
-            .into()
-    } else {
-        // O resto dos canais fica no menu do último botão.
-        let mut v: Vec<KeyedView> = j
-            .canais
-            .iter()
-            .take(CANAIS)
-            .map(|n| {
-                keyed(
-                    n.as_str(),
-                    Button::new()
-                        .height(30.0)
-                        .max_width(126.0)
-                        .padding(Thickness::xy(10.0, 0.0))
-                        .automation_name(format!("Assistir em {n}"))
-                        .on_click(ao(e, Acao::Assistir(n.clone())))
-                        .content(linha(n, LEGENDA)),
-                )
+/// Os jogos do dia: o que está no ar, o que ainda vem e o que acabou, cada parte por horário.
+fn do_dia(jogos: &[Jogo], dia: i64, hoje: i64, todos: bool) -> Vec<Linha> {
+    let partes = [
+        ("No ar agora", Situacao::AoVivo),
+        (if dia == hoje { "Mais tarde" } else { "" }, Situacao::Agendado),
+        ("Encerrados", Situacao::Encerrado),
+    ];
+    let mut v = Vec::new();
+    for (nome, situacao) in partes {
+        let mut quais: Vec<u32> = (0u32..)
+            .zip(jogos)
+            .filter(|(_, j)| j.situacao == situacao && (todos || !j.canais.is_empty()))
+            // Um jogo que passou da meia-noite continua no dia de hoje enquanto está no ar.
+            .filter(|(_, j)| {
+                if situacao == Situacao::AoVivo {
+                    dia == hoje
+                } else {
+                    sistema::dia(j.inicio) == dia
+                }
             })
+            .map(|(i, _)| i)
             .collect();
-        let resto: Vec<String> = j.canais.iter().skip(CANAIS).cloned().collect();
-        if !resto.is_empty() {
-            let itens: Vec<MenuItem> = resto
-                .iter()
-                .enumerate()
-                .map(|(i, n)| MenuItem::item(i, n.as_str()))
-                .collect();
-            let rotulo = format!("+{}", resto.len());
-            v.push(keyed(
-                "mais",
-                Button::new()
-                    .height(30.0)
-                    .padding(Thickness::xy(8.0, 0.0))
-                    .automation_name("Mais canais")
-                    .content(rotulo)
-                    .menu(Menu::new(
-                        itens,
-                        e.callback(move |k: Key| {
-                            let i = (0..resto.len()).find(|&i| Key::from(i) == k).unwrap_or(0);
-                            Message::Acao(Acao::Assistir(resto[i].clone()))
-                        }),
-                    )),
-            ));
+        quais.sort_by_key(|&i| jogos[i as usize].inicio);
+        if !quais.is_empty() && !nome.is_empty() {
+            v.push(Linha::Grupo(nome));
         }
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(6.0)
-            .keyed_children(v)
-            .into()
+        v.extend(quais.into_iter().map(Linha::Jogo));
+    }
+    v
+}
+
+fn escudo(t: &Time) -> Option<Image> {
+    let i = Image::new().source(t.escudo.as_deref()?).ok()?;
+    Some(i.stretch(Stretch::Uniform).width(20.0).height(20.0))
+}
+
+/// `Flamengo 2 × 1 Vasco`, com os escudos quando há.
+fn partida(j: &Jogo, c: &Cores) -> StackPanel {
+    let com_placar =
+        j.situacao != Situacao::Agendado && !(j.times[0].placar.is_empty() && j.times[1].placar.is_empty());
+    let nome = |t: &Time| texto(&t.nome, CORPO).font_weight(FontWeight::SEMI_BOLD);
+    let meio = if com_placar {
+        texto(format!("{} × {}", j.times[0].placar, j.times[1].placar), CORPO).font_weight(FontWeight::SEMI_BOLD)
+    } else {
+        texto("×", CORPO).foreground(c.fraco)
+    };
+    let mut v: Vec<KeyedView> = Vec::with_capacity(5);
+    v.extend(escudo(&j.times[0]).map(|i| keyed("e0", i)));
+    v.push(keyed("t0", nome(&j.times[0])));
+    v.push(keyed("meio", meio));
+    v.push(keyed("t1", nome(&j.times[1])));
+    v.extend(escudo(&j.times[1]).map(|i| keyed("e1", i)));
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.0)
+        .keyed_children(v)
+}
+
+fn canais(j: &Jogo, c: &Cores, e: &Enviar) -> View {
+    if j.canais.is_empty() {
+        return texto("Fora da sua lista", LEGENDA).foreground(c.fraco).into();
+    }
+    if j.situacao == Situacao::Encerrado {
+        return linha(format!("Passou em {}", j.canais.join(", ")), LEGENDA)
+            .max_width(280.0)
+            .foreground(c.fraco)
+            .into();
+    }
+    // O resto dos canais fica no menu do último botão.
+    let mut v: Vec<KeyedView> = j
+        .canais
+        .iter()
+        .take(CANAIS)
+        .map(|n| {
+            keyed(
+                n.as_str(),
+                Button::new()
+                    .height(32.0)
+                    .max_width(136.0)
+                    .padding(Thickness::xy(12.0, 0.0))
+                    .automation_name(format!("Assistir em {n}"))
+                    .on_click(ao(e, Acao::Assistir(n.clone())))
+                    .content(linha(n, LEGENDA)),
+            )
+        })
+        .collect();
+    let resto: Vec<String> = j.canais.iter().skip(CANAIS).cloned().collect();
+    if !resto.is_empty() {
+        let itens: Vec<MenuItem> = resto
+            .iter()
+            .enumerate()
+            .map(|(i, n)| MenuItem::item(i, n.as_str()))
+            .collect();
+        let rotulo = format!("+{}", resto.len());
+        v.push(keyed(
+            "mais",
+            Button::new()
+                .height(32.0)
+                .padding(Thickness::xy(8.0, 0.0))
+                .automation_name("Mais canais")
+                .content(rotulo)
+                .menu(Menu::new(
+                    itens,
+                    e.callback(move |k: Key| {
+                        let i = (0..resto.len()).find(|&i| Key::from(i) == k).unwrap_or(0);
+                        Message::Acao(Acao::Assistir(resto[i].clone()))
+                    }),
+                )),
+        ));
+    }
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.0)
+        .keyed_children(v)
+        .into()
+}
+
+fn linha_do_jogo(j: &Jogo, c: &Cores, e: &Enviar) -> View {
+    let quando: View = match j.situacao {
+        // O minuto da partida, quando a ESPN o informa.
+        Situacao::AoVivo if j.tempo.is_empty() => no_ar(sistema::hora(j.inicio), CORPO, c.vivo).into(),
+        Situacao::AoVivo => no_ar(&j.tempo, CORPO, c.vivo).into(),
+        Situacao::Agendado => texto(sistema::hora(j.inicio), CORPO)
+            .font_weight(FontWeight::SEMI_BOLD)
+            .into(),
+        Situacao::Encerrado => texto(sistema::hora(j.inicio), CORPO).foreground(c.fraco).into(),
     };
     cartao()
-        .padding(Thickness::xy(16.0, 12.0))
+        .height(LINHA_JOGO)
+        .margin(Thickness::new(0.0, 0.0, 0.0, 4.0))
+        .padding(Thickness::xy(16.0, 0.0))
         .content(
             Grid::new()
-                .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .column_spacing(16.0)
+                .columns([GridLength::Pixel(88.0), GridLength::STAR, GridLength::Auto])
                 .children((
-                    Grid::new()
-                        .column_spacing(8.0)
-                        .columns([GridLength::STAR, GridLength::Auto])
-                        .children((linha(&j.liga, LEGENDA).foreground(c.fraco), selo)),
+                    Grid::new().children((quando,)),
                     StackPanel::new()
-                        .grid_row(1)
-                        .spacing(8.0)
+                        .grid_column(1)
+                        .spacing(4.0)
                         .vertical_alignment(VerticalAlignment::Center)
-                        .children((time(&j.times[0], com_placar), time(&j.times[1], com_placar))),
-                    Grid::new().grid_row(2).height(30.0).children((base,)),
+                        .children((partida(j, c), linha(&j.liga, LEGENDA).foreground(c.fraco))),
+                    Grid::new()
+                        .grid_column(2)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .children((canais(j, c, e),)),
                 )),
         )
         .into()
@@ -149,28 +175,20 @@ impl Janela {
         let c = cores(self.esquema);
         let ev = &self.eventos;
         let hoje = sistema::dia(sistema::agora());
-        let mut abas: [Vec<u32>; 4] = Default::default();
-        for (i, j) in ev.jogos.iter().enumerate() {
-            if (ev.todos || !j.canais.is_empty())
-                && let Some(a) = aba(j, hoje)
-            {
-                abas[a].push(i as u32);
-            }
-        }
+        let dias = [("Hoje", hoje), ("Amanhã", hoje + 1)].map(|(n, d)| (n, do_dia(&ev.jogos, d, hoje, ev.todos)));
         let filtros = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(16.0)
             .children((
                 pilulas(
-                    ["Ao vivo", "Hoje", "Amanhã", "Encerrados"]
-                        .iter()
-                        .zip(&abas)
+                    dias.iter()
                         .enumerate()
                         .map(|(i, (nome, v))| {
-                            let rotulo = if v.is_empty() {
+                            let n = v.iter().filter(|l| matches!(l, Linha::Jogo(_))).count();
+                            let rotulo = if n == 0 {
                                 nome.to_string()
                             } else {
-                                format!("{nome} ({})", v.len())
+                                format!("{nome} ({n})")
                             };
                             (rotulo, ev.aba == i, ao(e, Acao::AbaEventos(i)))
                         })
@@ -183,28 +201,82 @@ impl Janela {
                         e.callback(|s: Option<bool>| Message::Acao(Acao::SoMeusCanais(s.unwrap_or(false)))),
                     ),
             ));
-        let quais = Rc::new(abas[ev.aba].clone());
+        let linhas = dias[ev.aba.min(1)].1.clone();
         let corpo = if ev.quando.is_none() {
             carregando()
-        } else if quais.is_empty() {
+        } else if linhas.is_empty() {
             let detalhe = if ev.todos {
-                "Nenhum jogo nesta aba agora."
+                "Nenhum jogo neste dia."
             } else {
                 "Nenhum jogo nos canais da sua lista. Desmarque “Só nos meus canais” para ver os outros."
             };
             recado("Nenhum jogo aqui", detalhe, &c)
         } else {
-            let (n, _) = colunas(self.util(), LARGURA_JOGO);
             let (jogos, envio) = (Rc::clone(&ev.jogos), e.clone());
             rolagem(
-                cartoes::grade(self.versao, quais.len(), n, ALTURA_JOGO, move |i| {
-                    cartao_do_jogo(&jogos[quais[i] as usize], &c, &envio)
-                })
-                .margin(Thickness::new(MARGEM, 0.0, MARGEM, 10.0)),
+                ItemsRepeater::new()
+                    .virtual_source(VirtualSource::new(
+                        self.versao,
+                        linhas.len(),
+                        |i| i,
+                        move |i| match linhas[i] {
+                            Linha::Jogo(j) => linha_do_jogo(&jogos[j as usize], &c, &envio),
+                            Linha::Grupo(nome) => texto(nome, CORPO)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .margin(Thickness::new(0.0, if i == 0 { 0.0 } else { 20.0 }, 0.0, 8.0))
+                                .automation_heading_level(AutomationHeadingLevel::Level2)
+                                .into(),
+                        },
+                    ))
+                    .margin(Thickness::new(MARGEM, 0.0, MARGEM, 12.0)),
             )
             .into()
         };
         let corpo = Grid::new().keyed_children([keyed(ev.aba.to_string(), corpo)]);
         pagina("Eventos", Some(filtros.into()), corpo)
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn dia_em_ordem() {
+        let hoje = 20_000;
+        // Meio-dia, longe da virada em qualquer fuso do Brasil.
+        let as_horas = |dia: i64, h: i64| dia * 86400 + h * 3600 - sistema::fuso();
+        let jogo = |inicio, situacao, canal: &str| Jogo {
+            inicio,
+            liga: String::new(),
+            situacao,
+            tempo: String::new(),
+            times: [0, 1].map(|_| Time {
+                nome: String::new(),
+                placar: String::new(),
+                escudo: None,
+            }),
+            canais: if canal.is_empty() { vec![] } else { vec![canal.into()] },
+        };
+        let j = [
+            jogo(as_horas(hoje, 21), Situacao::Agendado, "A"),
+            jogo(as_horas(hoje, 18), Situacao::Agendado, "B"),
+            jogo(as_horas(hoje, 15), Situacao::AoVivo, "C"),
+            jogo(as_horas(hoje, 10), Situacao::Encerrado, ""),
+            jogo(as_horas(hoje + 1, 16), Situacao::Agendado, "D"),
+        ];
+        let l = |n| Linha::Grupo(n);
+        assert_eq!(
+            do_dia(&j, hoje, hoje, false),
+            [
+                l("No ar agora"),
+                Linha::Jogo(2),
+                l("Mais tarde"),
+                Linha::Jogo(1),
+                Linha::Jogo(0)
+            ]
+        );
+        assert_eq!(do_dia(&j, hoje, hoje, true).last(), Some(&Linha::Jogo(3)));
+        assert_eq!(do_dia(&j, hoje + 1, hoje, true), [Linha::Jogo(4)]);
     }
 }
