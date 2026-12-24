@@ -2,3 +2,4 @@
 tests/dados/** -text
 *.png binary
 *.ico binary
+vendor/** linguist-vendored

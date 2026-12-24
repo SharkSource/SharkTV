@@ -1,5 +1,6 @@
 //! Decodificadores do Windows (Media Foundation), chamados direto pelo Rust.
 
+use super::dolby::Dolby;
 use super::tela::{Formato, Quadro, Tela};
 use super::{Codec, Pacote, SEGUNDO, Tempo, Trilha};
 use std::mem::ManuallyDrop;
@@ -378,15 +379,59 @@ pub struct Som {
 }
 
 pub struct Audio {
-    mft: Mft,
+    motor: Motor,
     pub trilha: Arc<Trilha>,
+}
+
+enum Motor {
+    Windows(DoWindows),
+    Dolby(Dolby),
+}
+
+impl Audio {
+    pub fn novo(trilha: &Arc<Trilha>) -> Result<Self> {
+        let dolby = matches!(trilha.codec, Codec::Ac3 | Codec::Eac3)
+            .then(|| Dolby::novo(trilha))
+            .flatten();
+        Ok(Self {
+            motor: match dolby {
+                Some(d) => Motor::Dolby(d),
+                None => Motor::Windows(DoWindows::novo(trilha)?),
+            },
+            trilha: Arc::clone(trilha),
+        })
+    }
+
+    pub fn limpar(&mut self) {
+        match &mut self.motor {
+            Motor::Windows(d) => d.limpar(),
+            Motor::Dolby(d) => d.limpar(),
+        }
+    }
+
+    /// Decodifica um quadro; o resultado substitui `som`.
+    pub fn decodificar(&mut self, p: &Pacote, som: &mut Som) -> Result<()> {
+        som.dados.clear();
+        som.pts = p.pts;
+        match &mut self.motor {
+            Motor::Windows(d) => d.decodificar(p, som),
+            Motor::Dolby(d) => {
+                d.decodificar(p, som);
+                Ok(())
+            }
+        }
+    }
+}
+
+struct DoWindows {
+    mft: Mft,
     taxa: u32,
     canais: u32,
     flutuante: bool,
 }
 
-impl Audio {
-    pub fn novo(trilha: &Arc<Trilha>) -> Result<Self> {
+impl DoWindows {
+    fn novo(trilha: &Trilha) -> Result<Self> {
         let sub = match trilha.codec {
             Codec::Aac => MFAudioFormat_AAC,
             Codec::Ac3 => MFAudioFormat_Dolby_AC3,
@@ -427,7 +472,6 @@ impl Audio {
                     fornece: false,
                     tamanho_saida: 0,
                 },
-                trilha: Arc::clone(trilha),
                 taxa: 0,
                 canais: 0,
                 flutuante: false,
@@ -465,14 +509,11 @@ impl Audio {
         self.mft.preparar()
     }
 
-    pub fn limpar(&self) {
+    fn limpar(&self) {
         self.mft.mensagem(MFT_MESSAGE_COMMAND_FLUSH);
     }
 
-    /// Decodifica um quadro; o resultado substitui `som`.
-    pub fn decodificar(&mut self, p: &Pacote, som: &mut Som) -> Result<()> {
-        som.dados.clear();
-        som.pts = p.pts;
+    fn decodificar(&mut self, p: &Pacote, som: &mut Som) -> Result<()> {
         // Um quadro estragado não derruba o som: segue no próximo.
         if !self.mft.enviar(p)? {
             self.limpar();

@@ -34,7 +34,7 @@ struct Variante {
     altura: u32,
     audio: String,
     legendas: String,
-    /// Som em Dolby, que o Windows atual não decodifica.
+    /// Som em Dolby: a mesma imagem com som comum gasta menos.
     dolby: bool,
 }
 

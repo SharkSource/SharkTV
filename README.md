@@ -40,6 +40,7 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 - **Continuar assistindo**, favoritos e episódios vistos.
 - **Player**: decodificação pela placa de vídeo, legendas com tamanho e cor, velocidade de 0,5x a 2x,
   troca de áudio e de fonte, preencher a tela e teclas de mídia do Windows.
+- **Som Dolby** (AC-3 e E-AC-3) em estéreo ou 5.1, sem depender de codec instalado no Windows.
 - **Cópia dos dados** em arquivo, para levar a outro computador.
 
 | Tecla | Efeito |
@@ -82,6 +83,8 @@ Uma tag `vX.Y.Z` igual à versão do `Cargo.toml` gera e publica a versão.
 - Notas: informações cedidas pelo [IMDb](https://www.imdb.com), usadas com permissão.
 - Sinopses: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.
 - Placares: ESPN.
+- Som Dolby: [oxideav-ac3](https://crates.io/crates/oxideav-ac3), sob a licença MIT, com duas
+  [correções](vendor/oxideav-ac3/MUDANCAS.md). Dolby é marca da Dolby Laboratories, sem vínculo com o SharkTV.
 - `tests/dados` tem arquivos de teste do Saimo TV, sob a licença MIT que os acompanha. O SharkTV não
   tem vínculo com o Saimo TV.
 

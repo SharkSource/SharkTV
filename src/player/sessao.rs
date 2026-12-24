@@ -1113,7 +1113,7 @@ fn tocar_som(n: &Nucleo) {
             som.dados.clear();
             ritmo.limpar();
             lido = 0;
-            if let Some(d) = &dec {
+            if let Some(d) = &mut dec {
                 d.limpar();
             }
             if let Some(p) = &mut placa {

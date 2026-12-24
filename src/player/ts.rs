@@ -256,6 +256,10 @@ impl Ts {
             if p + q.tamanho > dados.len() {
                 break;
             }
+            if q.amostras == 0 {
+                p += q.tamanho;
+                continue;
+            }
             if p >= antes
                 && let Some(t) = novo_tempo.take()
             {

@@ -28,7 +28,7 @@ impl Es {
 
 /// Dois quadros seguidos do mesmo tipo: evita confundir ruído com áudio.
 pub fn detectar(b: &[u8]) -> Option<Codec> {
-    [Codec::Aac, Codec::Mp3].into_iter().find(|&c| {
+    [Codec::Aac, Codec::Mp3, Codec::Ac3].into_iter().find(|&c| {
         (0..b.len().min(4096)).any(|i| {
             quadros::ler(c, &b[i..])
                 .and_then(|q| b.get(i + q.tamanho..))
@@ -82,6 +82,10 @@ impl Demux for Es {
                 let Some(quadro) = self.dados.get(self.pos + q.cabecalho..self.pos + q.tamanho) else {
                     break;
                 };
+                if q.amostras == 0 {
+                    self.pos += q.tamanho;
+                    continue;
+                }
                 let trilha = self.trilha.get_or_insert_with(|| {
                     Arc::new(Trilha {
                         config: if self.codec == Codec::Aac {

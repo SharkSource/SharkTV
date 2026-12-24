@@ -114,7 +114,8 @@ pub fn ac3(b: &[u8]) -> Option<Quadro> {
             cabecalho: 0,
             taxa,
             canais: canais(b[4] >> 1 & 7, b[4] & 1 == 1),
-            amostras: blocos * 256,
+            // Zero: canais a mais do quadro anterior (7.1), que já toca completo em 5.1.
+            amostras: if b[2] >> 6 == 1 { 0 } else { blocos * 256 },
             config: [0; 2],
         });
     }

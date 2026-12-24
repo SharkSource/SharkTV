@@ -22,6 +22,9 @@ aes = "0.8"
 cbc = "0.1"
 flate2 = "1.1"
 matroska-demuxer = "0.7"
+# Som Dolby, que o Windows atual não decodifica; veja vendor/oxideav-ac3/MUDANCAS.md
+oxideav-ac3 = { path = "vendor/oxideav-ac3" }
+oxideav-core = "0.1"
 
 [dependencies.windows]
 version = "0.101"

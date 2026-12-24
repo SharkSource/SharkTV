@@ -2,6 +2,7 @@
 
 mod audio;
 mod decod;
+mod dolby;
 mod es;
 mod fonte;
 mod hls;
