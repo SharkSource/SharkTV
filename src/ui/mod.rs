@@ -193,9 +193,6 @@ pub enum Message {
     Exportou(std::result::Result<String, String>),
     Importou(std::result::Result<String, String>),
     Midia(Botao),
-    ImagemFalhou(String),
-    /// Mostra de uma vez as iniciais no lugar das imagens que falharam.
-    Falhas,
     /// O player mudou de fase.
     Player,
     Medida((u32, u32), (f32, f32)),
@@ -343,7 +340,6 @@ pub struct Janela {
     chave: String,
 
     midia: Option<Midia>,
-    falhas: Option<ComponentTimer>,
     player: Option<Tocador>,
     pedidos: u32,
 
@@ -404,7 +400,6 @@ impl Component for Janela {
             adicionando: false,
             chave: String::new(),
             midia: None,
-            falhas: None,
             player: None,
             pedidos: 0,
             janela: 0,
@@ -438,7 +433,6 @@ impl Component for Janela {
                 | Message::Guardar
                 | Message::Pular
                 | Message::Midia(_)
-                | Message::ImagemFalhou(_)
                 | Message::Acao(Acao::Player(_))
                 | Message::Digitou(_)
                 | Message::FocarBusca
@@ -522,12 +516,6 @@ impl Component for Janela {
             Message::Exportou(Ok(onde)) => self.recado(format!("Cópia guardada em {onde}.")),
             Message::Exportou(Err(e)) => self.avisar(format!("Não foi possível guardar a cópia: {e}.")),
             Message::Importou(r) => self.importar(r, context),
-            Message::ImagemFalhou(u) => {
-                if cartoes::falhou(u) {
-                    self.falhas = Some(context.set_timeout(Duration::from_millis(500), Message::Falhas));
-                }
-            }
-            Message::Falhas => self.falhas = None,
             Message::Midia(b) => self.controlar(tocador::do_botao(b), context),
             Message::Player => self.player_mudou(context),
             Message::Medida(p, e) => {

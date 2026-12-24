@@ -12,6 +12,7 @@ use aes::cipher::{BlockDecryptMut, KeyIvInit};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 type Decifrador = cbc::Decryptor<aes::Aes128>;
@@ -26,7 +27,7 @@ struct Lista {
     fim: bool,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Variante {
     url: String,
     banda: u64,
@@ -232,10 +233,20 @@ struct Corrente {
     desloca_id: u32,
     /// O som deste vídeo vem de outra playlist.
     som_a_parte: bool,
+    /// Bits por segundo do último segmento baixado, até alguém olhar.
+    medida: Option<u64>,
 }
 
 struct Aberto {
     corpo: Box<dyn Read + Send>,
+    url: String,
+    /// Posição do primeiro byte do segmento e a do último, quando ele é um trecho de arquivo.
+    faixa: (u64, Option<u64>),
+    tamanho: Option<u64>,
+    lidos: u64,
+    /// Tempo à espera da rede, sem as pausas de fila cheia.
+    lendo: Duration,
+    duracao: f64,
     cifra: Option<Decifrador>,
     pendente: Vec<u8>,
     fragmentado: bool,
@@ -244,6 +255,10 @@ struct Aberto {
 }
 
 const BLOCO: usize = 64 * 1024;
+/// Pausas, em ms, entre as tentativas de retomar um segmento que caiu.
+const ESPERAS: [u64; 7] = [0, 300, 700, 1500, 2500, 3000, 3000];
+/// Ao vivo, insistir demais deixa o canal para trás.
+const TENTATIVAS_AO_VIVO: usize = 4;
 
 impl Corrente {
     fn nova(fonte: Fonte, lista: Lista, desloca_id: u32) -> io::Result<Self> {
@@ -272,6 +287,7 @@ impl Corrente {
             todos: Vec::new(),
             desloca_id,
             som_a_parte: false,
+            medida: None,
         };
         if lista.fim {
             let mut t = 0.0;
@@ -332,24 +348,43 @@ impl Corrente {
                 self.atualizar()?;
                 return Ok(true);
             };
-            if self.abrir_segmento(&s, tempo).is_err() {
-                std::thread::sleep(Duration::from_millis(400));
-                if let Err(e) = self.abrir_segmento(&s, tempo) {
-                    return self.pular(e);
-                }
+            let comeco = Instant::now();
+            if let Err(e) = self.insistir(|c| c.abrir_segmento(&s)) {
+                return self.pular(e);
+            }
+            if s.descontinuo {
+                let separado = self.desloca_id > 0;
+                tempo.descontinuidade(!separado, separado || !self.som_a_parte);
+            }
+            if let Some(a) = &mut self.aberto {
+                a.lendo = comeco.elapsed();
             }
         }
         let a = self.aberto.as_mut().unwrap();
         let antes = a.pendente.len();
         a.pendente.resize(antes + BLOCO, 0);
-        let n = match a.corpo.read(&mut a.pendente[antes..]) {
+        let comeco = Instant::now();
+        let lido = a.corpo.read(&mut a.pendente[antes..]);
+        a.lendo += comeco.elapsed();
+        let n = match lido {
             Ok(n) => n,
-            Err(e) => {
-                self.aberto = None;
-                return self.pular(e);
+            Err(_) => {
+                a.pendente.truncate(antes);
+                // Se a queda demorar, a volta já começa na qualidade que esta rede aguentava.
+                if let Some(v) = a.velocidade() {
+                    VELOCIDADE.store(v, Relaxed);
+                }
+                return match self.insistir(Self::retomar) {
+                    Ok(()) => Ok(true),
+                    Err(e) => {
+                        self.aberto = None;
+                        self.pular(e)
+                    }
+                };
             }
         };
         a.pendente.truncate(antes + n);
+        a.lidos += n as u64;
         let acabou = n == 0;
         if a.fragmentado && !acabou {
             return Ok(true);
@@ -409,11 +444,88 @@ impl Corrente {
                 self.aberto.as_mut().unwrap().pendente = claro;
             }
         }
-        if acabou {
-            self.aberto = None;
+        if acabou && let Some(a) = self.aberto.take() {
             self.falhas = 0;
+            self.medida = a.velocidade();
         }
         Ok(true)
+    }
+
+    /// Repete o que falhou por causa da rede; recusas do servidor não mudam com o tempo.
+    fn insistir(&mut self, mut f: impl FnMut(&mut Self) -> io::Result<()>) -> io::Result<()> {
+        let quantas = if self.fim { ESPERAS.len() } else { TENTATIVAS_AO_VIVO };
+        let mut r = Ok(());
+        for (i, ms) in ESPERAS.into_iter().take(quantas).enumerate() {
+            std::thread::sleep(Duration::from_millis(ms));
+            r = f(self);
+            match &r {
+                Err(e) if rede::passageiro(e) || i == 0 => {}
+                _ => break,
+            }
+        }
+        r
+    }
+
+    /// Reabre o segmento no byte em que a conexão caiu.
+    fn retomar(&mut self) -> io::Result<()> {
+        let Some(a) = &self.aberto else { return Ok(()) };
+        let de = a.faixa.0 + a.lidos;
+        let nova = rede::abrir(&self.com_url(&a.url), Some((de, a.faixa.1)))?;
+        let mut corpo = nova.corpo;
+        // Servidor que ignora o trecho manda tudo de novo: o que já veio é descartado.
+        if !nova.parcial && io::copy(&mut (&mut corpo).take(de), &mut io::sink())? != de {
+            return Err(falha("a conexão caiu"));
+        }
+        self.aberto.as_mut().unwrap().corpo = corpo;
+        Ok(())
+    }
+
+    /// Passa para a mesma transmissão em outra qualidade, no próximo segmento.
+    fn trocar_lista(&mut self, fonte: Fonte, l: Lista) -> bool {
+        if l.fim != self.fim || l.segmentos.is_empty() {
+            return false;
+        }
+        self.aberto = None;
+        self.ts.limpar();
+        self.solto.clear();
+        self.fonte = fonte;
+        self.alvo = l.alvo.max(1.0);
+        self.lida = Instant::now();
+        if self.fim {
+            let feitos = self.todos.len() - self.segmentos.len();
+            let agora = self.todos.get(feitos).map_or(f64::MAX, |s| s.0);
+            let mut t = 0.0;
+            let novos: Vec<(f64, Segmento)> = l
+                .segmentos
+                .into_iter()
+                .map(|s| {
+                    let inicio = t;
+                    t += s.duracao;
+                    (inicio, s)
+                })
+                .collect();
+            let i = if novos.len() == self.todos.len() {
+                feitos
+            } else {
+                novos.partition_point(|s| s.0 + 0.1 < agora)
+            };
+            self.segmentos = novos[i..].iter().map(|s| s.1.clone()).collect();
+            self.todos = novos;
+            return true;
+        }
+        let proximo = self.segmentos.front().map_or(self.seguinte, |s| s.numero);
+        let (primeiro, ultimo) = (l.segmentos[0].numero, l.segmentos[l.segmentos.len() - 1].numero);
+        // Quando as qualidades não numeram igual, recomeça perto do ao vivo.
+        let pular = if (primeiro..=ultimo + 1).contains(&proximo) {
+            self.seguinte = proximo;
+            0
+        } else {
+            self.seguinte = 0;
+            l.segmentos.len().saturating_sub(3)
+        };
+        self.segmentos.clear();
+        self.receber_lista(l, pular);
+        true
     }
 
     /// Ao vivo, um segmento com defeito é pulado; três seguidos são erro.
@@ -426,11 +538,7 @@ impl Corrente {
         Ok(true)
     }
 
-    fn abrir_segmento(&mut self, s: &Segmento, tempo: &mut Continuo) -> io::Result<()> {
-        if s.descontinuo {
-            let separado = self.desloca_id > 0;
-            tempo.descontinuidade(!separado, separado || !self.som_a_parte);
-        }
+    fn abrir_segmento(&mut self, s: &Segmento) -> io::Result<()> {
         if let Some(m) = s.mapa.as_ref().filter(|m| self.mapa.as_ref() != Some(m)) {
             let b = self.baixar(&m.0, m.1)?;
             self.fragmentos.abertura(&b);
@@ -451,6 +559,12 @@ impl Corrente {
         let aberta = rede::abrir(&self.com_url(&s.url), s.faixa.map(|(a, b)| (a, Some(b - 1))))?;
         self.aberto = Some(Aberto {
             corpo: aberta.corpo,
+            url: s.url.clone(),
+            faixa: (s.faixa.map_or(0, |f| f.0), s.faixa.map(|f| f.1 - 1)),
+            tamanho: s.faixa.map(|(a, b)| b - a).or(aberta.tamanho),
+            lidos: 0,
+            lendo: Duration::ZERO,
+            duracao: s.duracao,
             cifra,
             pendente: Vec::new(),
             fragmentado: s.mapa.is_some(),
@@ -464,18 +578,25 @@ impl Corrente {
         let espera = Duration::from_secs_f64((self.alvo / 2.0).clamp(1.0, 5.0));
         std::thread::sleep(espera.saturating_sub(self.lida.elapsed()));
         self.lida = Instant::now();
-        let mut texto = String::new();
-        let a = rede::abrir(&self.fonte, None)?;
-        a.corpo.take(8 * 1024 * 1024).read_to_string(&mut texto)?;
-        let l = ler_lista(&texto, &a.url)?;
+        let l = match baixar_lista(&self.fonte) {
+            Ok(l) => l,
+            // Uma leitura perdida não derruba o canal: tenta de novo na próxima.
+            Err(e) if rede::passageiro(&e) && !self.parou() => return Ok(()),
+            Err(e) => return Err(e),
+        };
         // Ficou para trás (computador suspenso): recomeça perto do ao vivo.
         let longe = l.segmentos.first().is_some_and(|s| s.numero > self.seguinte);
         let pular = if longe { l.segmentos.len().saturating_sub(3) } else { 0 };
         self.receber_lista(l, pular);
-        if self.novidade.elapsed().as_secs_f64() > self.alvo * 4.0 + 15.0 {
+        if self.parou() {
             return Err(falha("o canal parou de transmitir"));
         }
         Ok(())
+    }
+
+    /// Tempo demais sem segmento novo.
+    fn parou(&self) -> bool {
+        self.novidade.elapsed().as_secs_f64() > self.alvo * 4.0 + 15.0
     }
 
     fn trilhas(&self) -> Vec<Arc<Trilha>> {
@@ -496,8 +617,108 @@ impl Corrente {
     }
 }
 
+impl Aberto {
+    /// Bits por segundo; pouco dado diz mais sobre a espera do que sobre a rede.
+    fn velocidade(&self) -> Option<u64> {
+        let t = self.lendo.as_secs_f64();
+        (self.lidos > 32 * 1024 && t > 0.0).then(|| (self.lidos as f64 * 8.0 / t) as u64)
+    }
+
+    /// Neste passo o segmento demora bem mais para chegar do que para tocar.
+    fn atrasado(&self) -> bool {
+        let t = self.lendo.as_secs_f64();
+        let Some(total) = self.tamanho.filter(|_| t > 2.5 && self.lidos > 0) else {
+            return false;
+        };
+        t * total as f64 / self.lidos as f64 > self.duracao * 1.3
+    }
+}
+
+fn baixar_lista(fonte: &Fonte) -> io::Result<Lista> {
+    let mut texto = String::new();
+    let a = rede::abrir(fonte, None)?;
+    a.corpo.take(32 * 1024 * 1024).read_to_string(&mut texto)?;
+    ler_lista(&texto, &a.url)
+}
+
+/// Escolhe a qualidade pela velocidade medida.
+struct Qualidade {
+    /// Da mais leve para a mais pesada, todas com o mesmo grupo de som.
+    opcoes: Vec<Variante>,
+    atual: usize,
+    velocidade: Option<u64>,
+    trocou: Instant,
+    /// Espera até tentar subir; dobra a cada descida, para não ficar indo e voltando.
+    paciencia: Duration,
+}
+
+/// Velocidade da última transmissão, para a próxima já começar na qualidade certa.
+static VELOCIDADE: AtomicU64 = AtomicU64::new(0);
+/// Parte da velocidade que a qualidade pode ocupar.
+const FOLGA: f64 = 0.75;
+/// Quanto de vídeo pronto dispensa trocar no meio do segmento.
+const FOLGADO: Tempo = 4 * SEGUNDO;
+
+impl Qualidade {
+    fn nova(mut opcoes: Vec<Variante>, velocidade: u64) -> Self {
+        opcoes.sort_by_key(|v| (v.banda, v.altura));
+        let mut q = Self {
+            atual: opcoes.len() - 1,
+            opcoes,
+            velocidade: None,
+            trocou: Instant::now(),
+            paciencia: Duration::from_secs(20),
+        };
+        if velocidade > 0 {
+            q.atual = q.cabe(velocidade);
+        }
+        q
+    }
+
+    /// A mais pesada que cabe nesta velocidade.
+    fn cabe(&self, velocidade: u64) -> usize {
+        let teto = (velocidade as f64 * FOLGA) as u64;
+        self.opcoes.partition_point(|v| v.banda <= teto).saturating_sub(1)
+    }
+
+    fn medir(&mut self, amostra: u64) {
+        // Uma piora vale na hora; uma melhora, aos poucos.
+        let v = match self.velocidade {
+            Some(v) if amostra > v => v + (amostra - v) / 3,
+            _ => amostra,
+        };
+        self.velocidade = Some(v);
+        VELOCIDADE.store(v, Relaxed);
+    }
+
+    /// Qualidade para o próximo segmento, se for outra.
+    fn proxima(&self, folga: Tempo) -> Option<usize> {
+        let i = self.cabe(self.velocidade?);
+        let atual = self.opcoes[self.atual].banda as f64;
+        if i < self.atual {
+            // Com vídeo de sobra, só desce se a rede não acompanha mesmo.
+            (folga < FOLGADO || self.velocidade? as f64 <= atual * 1.05).then_some(i)
+        } else {
+            (i > self.atual && folga >= FOLGADO && self.trocou.elapsed() > self.paciencia).then_some(self.atual + 1)
+        }
+    }
+
+    fn mudar(&mut self, i: usize) {
+        if i < self.atual {
+            self.paciencia = (self.paciencia * 2).min(Duration::from_secs(320));
+        }
+        self.atual = i;
+        self.trocou = Instant::now();
+    }
+}
+
 pub struct Hls {
     video: Corrente,
+    qualidade: Option<Qualidade>,
+    /// Vídeo já baixado e ainda não mostrado.
+    folga: Tempo,
+    /// Trocou no meio de um segmento: a leitura recomeça do ponto que está na tela.
+    reler: bool,
     audio: Option<Corrente>,
     opcoes: Vec<Audio>,
     escolhida: usize,
@@ -533,13 +754,29 @@ impl Hls {
             let video = Corrente::nova(base.clone(), mestre, 0)?;
             return Ok(Self::montar(video, None, Vec::new(), 0, base));
         }
-        let v = mestre
+        let melhor = mestre
             .variantes
             .iter()
             .filter(|v| v.altura <= altura_maxima)
             .max_by_key(|v| (v.altura, !v.dolby, v.banda))
             .or_else(|| mestre.variantes.iter().min_by_key(|v| (v.altura, v.banda)))
             .unwrap();
+        let qualidade = Qualidade::nova(
+            mestre
+                .variantes
+                .iter()
+                .filter(|v| {
+                    // Sem altura, é a faixa só de som.
+                    (v.altura > 0 || melhor.altura == 0)
+                        && v.altura <= melhor.altura
+                        && v.banda <= melhor.banda
+                        && (&v.audio, v.dolby) == (&melhor.audio, melhor.dolby)
+                })
+                .cloned()
+                .collect(),
+            VELOCIDADE.load(Relaxed),
+        );
+        let v = qualidade.opcoes[qualidade.atual].clone();
         let opcoes: Vec<Audio> = mestre
             .audios
             .iter()
@@ -563,10 +800,40 @@ impl Hls {
             None => None,
         };
         let mut h = Self::montar(video, audio, opcoes, escolhida, base);
+        h.qualidade = (qualidade.opcoes.len() > 1).then_some(qualidade);
         if !h.video.todos.is_empty() {
             h.textos.opcoes = legendas;
         }
         Ok(h)
+    }
+
+    /// Muda de qualidade quando a rede pede. Se não conseguir, segue na atual.
+    fn acertar_qualidade(&mut self) {
+        let Some(q) = &mut self.qualidade else { return };
+        let mut no_meio = false;
+        if let Some(m) = self.video.medida.take() {
+            q.medir(m);
+        } else if let Some(a) = &self.video.aberto
+            && q.atual > 0
+            && self.folga < FOLGADO
+            && a.atrasado()
+            && let Some(m) = a.velocidade()
+        {
+            q.medir(m);
+            no_meio = true;
+        } else {
+            return;
+        }
+        let Some(i) = q.proxima(self.folga) else { return };
+        let fonte = Fonte {
+            url: q.opcoes[i].url.clone(),
+            ..self.base.clone()
+        };
+        let Ok(l) = baixar_lista(&fonte) else { return };
+        if self.video.trocar_lista(fonte, l) {
+            q.mudar(i);
+            self.reler = no_meio && self.video.fim;
+        }
     }
 
     /// Baixa o próximo pedaço da legenda quando o vídeo chega perto dele.
@@ -596,10 +863,7 @@ impl Hls {
             url: url.to_string(),
             ..base.clone()
         };
-        let mut texto = String::new();
-        let a = rede::abrir(&fonte, None)?;
-        a.corpo.take(32 * 1024 * 1024).read_to_string(&mut texto)?;
-        let l = ler_lista(&texto, &a.url)?;
+        let l = baixar_lista(&fonte)?;
         Corrente::nova(fonte, l, id)
     }
 
@@ -611,6 +875,9 @@ impl Hls {
             .map(|(t, s)| ((t + s.duracao) * SEGUNDO as f64) as Tempo);
         Self {
             video,
+            qualidade: None,
+            folga: 0,
+            reler: false,
             audio,
             opcoes,
             escolhida,
@@ -670,7 +937,14 @@ impl Demux for Hls {
                 }
                 return Ok(Some(p));
             }
-            if !c.avancar(&mut self.tempo)? {
+            let avancou = c.avancar(&mut self.tempo)?;
+            if !do_audio {
+                self.acertar_qualidade();
+                if self.reler {
+                    return Ok(None);
+                }
+            }
+            if !avancou {
                 if do_audio || self.audio.is_none() {
                     return Ok(None);
                 }
@@ -699,6 +973,14 @@ impl Demux for Hls {
 
     fn duracao(&self) -> Option<Tempo> {
         self.duracao
+    }
+
+    fn folga(&mut self, t: Tempo) {
+        self.folga = t;
+    }
+
+    fn reler(&mut self) -> bool {
+        std::mem::take(&mut self.reler)
     }
 
     fn escolher_audio(&mut self, id: u32) {
@@ -761,6 +1043,40 @@ fn decifrar(b: &mut [u8], k: [u8; 16], iv: [u8; 16]) -> &[u8] {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    fn qualidades(velocidade: u64) -> Qualidade {
+        let v = |banda, altura| Variante {
+            banda,
+            altura,
+            ..Default::default()
+        };
+        Qualidade::nova(vec![v(6_000_000, 1080), v(400_000, 240), v(2_000_000, 720)], velocidade)
+    }
+
+    #[test]
+    fn qualidade_segue_a_rede() {
+        // Sem medida, começa na melhor; com medida, na que cabe.
+        assert_eq!(qualidades(0).atual, 2);
+        assert_eq!(qualidades(3_000_000).atual, 1);
+        assert_eq!(qualidades(100_000).atual, 0);
+
+        let mut q = qualidades(0);
+        assert_eq!(q.proxima(0), None);
+        q.velocidade = Some(3_000_000);
+        assert_eq!(q.proxima(0), Some(1));
+        // Com vídeo de sobra, uma folga pequena não derruba a qualidade.
+        q.velocidade = Some(7_000_000);
+        assert_eq!(q.proxima(10 * SEGUNDO), None);
+        assert_eq!(q.proxima(0), Some(1));
+
+        // Subir pede folga e paciência, um degrau de cada vez.
+        q.mudar(0);
+        q.velocidade = Some(50_000_000);
+        assert_eq!(q.proxima(10 * SEGUNDO), None);
+        q.paciencia = Duration::ZERO;
+        assert_eq!(q.proxima(10 * SEGUNDO), Some(1));
+        assert_eq!(q.proxima(SEGUNDO), None);
+    }
 
     #[test]
     fn playlists() {

@@ -5,7 +5,7 @@ use crate::formato::Fonte;
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body, ResponseExt};
@@ -31,19 +31,70 @@ static CLIENTE: LazyLock<Agent> = LazyLock::new(|| {
         .into()
 });
 
+/// Só para capas e logos: mais conexões por servidor e desistência mais cedo.
+static CLIENTE_IMAGENS: LazyLock<Agent> = LazyLock::new(|| {
+    Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .user_agent(AGENTE)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_recv_response(Some(Duration::from_secs(12)))
+        .timeout_per_read(Some(Duration::from_secs(12)))
+        .max_idle_connections(48)
+        .max_idle_connections_per_host(24)
+        .build()
+        .into()
+});
+
+/// Baixa uma imagem enquanto `quer` disser que ela ainda é necessária.
+pub fn imagem(url: &str, quer: impl Fn() -> bool) -> io::Result<Vec<u8>> {
+    let r = CLIENTE_IMAGENS.get(url).call().map_err(erro_http)?;
+    let mut corpo = r.into_body().into_with_config().limit(8 * 1024 * 1024).reader();
+    let comeco = Instant::now();
+    let mut v = Vec::with_capacity(96 * 1024);
+    loop {
+        if (&mut corpo).take(16 * 1024).read_to_end(&mut v)? == 0 {
+            return Ok(v);
+        }
+        // Largar no meio custa a conexão; só compensa quando ela está lenta.
+        if comeco.elapsed() > Duration::from_secs(1) && !quer() {
+            return Err(falha("saiu da tela"));
+        }
+    }
+}
+
+/// Um erro que pode passar sozinho, como a rede fora do ar.
+pub fn passageiro(e: &io::Error) -> bool {
+    e.kind() != io::ErrorKind::NotFound
+}
+
 pub fn falha(e: impl ToString) -> io::Error {
     io::Error::other(e.to_string())
 }
 
 /// Mensagem sem endereço: os links das listas costumam levar usuário e senha.
+/// Recusa do servidor (404, 403…) volta como `NotFound`; o resto pode dar certo depois.
 fn erro_http(e: ureq::Error) -> io::Error {
-    io::Error::other(match e {
-        ureq::Error::StatusCode(c) => format!("o servidor respondeu {c}"),
-        ureq::Error::Timeout(_) => "o servidor demorou demais".into(),
-        ureq::Error::HostNotFound => "servidor não encontrado".into(),
-        ureq::Error::Io(e) => format!("falha de rede ({})", e.kind()),
-        _ => "não foi possível abrir o endereço".into(),
-    })
+    let recusou = matches!(e, ureq::Error::StatusCode(c) if (400..500).contains(&c) && c != 408 && c != 429);
+    let tipo = if recusou {
+        io::ErrorKind::NotFound
+    } else {
+        io::ErrorKind::Other
+    };
+    io::Error::new(
+        tipo,
+        match e {
+            ureq::Error::StatusCode(c) => format!("o servidor respondeu {c}"),
+            ureq::Error::Timeout(_) => "o servidor demorou demais".into(),
+            ureq::Error::HostNotFound => "servidor não encontrado".into(),
+            ureq::Error::Io(e) => format!("falha de rede ({})", e.kind()),
+            _ => "não foi possível abrir o endereço".into(),
+        },
+    )
 }
 
 /// Texto de um serviço público, com os cabeçalhos que ele pede. Chave recusada volta como
@@ -84,7 +135,11 @@ fn pedir(fonte: &Fonte, faixa: Option<(u64, Option<u64>)>, crua: bool) -> io::Re
 }
 
 pub fn texto(url: &str) -> io::Result<String> {
-    let bytes = pedir(&Fonte::nova(url), None, false)?
+    em_texto(pedir(&Fonte::nova(url), None, false)?)
+}
+
+fn em_texto(r: Response<Body>) -> io::Result<String> {
+    let bytes = r
         .into_body()
         .into_with_config()
         .limit(LIMITE_TEXTO)
@@ -93,15 +148,45 @@ pub fn texto(url: &str) -> io::Result<String> {
     Ok(String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect()))
 }
 
-/// Baixa o texto e guarda uma cópia cifrada; sem rede, devolve a última cópia.
+/// O texto do servidor, guardado em cópia cifrada; sem rede, a última cópia.
 pub fn texto_guardado(url: &str) -> io::Result<String> {
-    match texto(url) {
-        Ok(t) => {
-            dados::guardar_copia(url, &t);
-            Ok(t)
-        }
+    match atualizar_copia(url) {
+        Ok(Some(t)) => Ok(t),
+        Ok(None) => dados::ler_copia(url).ok_or_else(|| falha("a cópia da lista sumiu")),
         Err(e) => dados::ler_copia(url).ok_or(e),
     }
+}
+
+/// Confere se a cópia guardada ainda vale e devolve o texto novo quando não vale mais.
+///
+/// Com a marca (`ETag`) da última resposta, o servidor não reenvia o que é igual.
+pub fn atualizar_copia(url: &str) -> io::Result<Option<String>> {
+    let chave = format!("{url}#etag");
+    let antiga = dados::ler_copia(url);
+    let mut p = CLIENTE.get(url);
+    if antiga.is_some()
+        && let Some(m) = dados::ler_copia(&chave)
+    {
+        p = p.header("If-None-Match", m);
+    }
+    let r = p.call().map_err(erro_http)?;
+    if r.status().as_u16() == 304 {
+        return Ok(None);
+    }
+    let marca = r.headers().get("etag").and_then(|v| v.to_str().ok()).map(String::from);
+    let t = em_texto(r)?;
+    // Redes com página de login respondem no lugar do servidor; a cópia boa fica.
+    if t.trim_start().starts_with('<') {
+        return Err(falha("o servidor devolveu uma página em vez da lista"));
+    }
+    let mudou = antiga.as_ref() != Some(&t);
+    if mudou {
+        dados::guardar_copia(url, &t);
+    }
+    if let Some(m) = marca {
+        dados::guardar_copia(&chave, &m);
+    }
+    Ok(mudou.then_some(t))
 }
 
 /// Resposta aberta: endereço final (depois dos redirecionamentos) e corpo.
@@ -205,7 +290,7 @@ impl Arquivo {
         v.resize(quantos, 0);
         let mut lidos = 0;
         let mut erro = None;
-        for espera in [0, 300, 1000, 3000] {
+        for espera in [0, 300, 1000, 2000, 3000, 4000] {
             let alvo = inicio + lidos as u64;
             if let Some(c) = &mut self.corpo {
                 let falta = alvo.wrapping_sub(self.chegou);
@@ -222,6 +307,9 @@ impl Arquivo {
                     Ok(a) if a.parcial || alvo == 0 => self.corpo = Some(a.corpo),
                     Ok(_) => return Err(falha("o servidor não permite avançar neste vídeo")),
                     Err(e) => {
+                        if !passageiro(&e) {
+                            return Err(e);
+                        }
                         erro = Some(e);
                         continue;
                     }

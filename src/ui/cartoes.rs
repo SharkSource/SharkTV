@@ -1,15 +1,15 @@
 //! Cartões e fileiras no estilo da Microsoft Store.
 
 use super::tema::*;
-use super::{Acao, Enviar, Message, ao};
+use super::{Acao, Enviar, ao};
 use crate::sistema;
 use nucleo::dados::{Dados, Favorito, Grupo};
 use nucleo::formato::Canal;
 use nucleo::formato::acervo::{Fichas, TipoTitulo};
 use nucleo::formato::catalogo::Radio;
 use nucleo::formato::guia::Guia;
-use std::cell::RefCell;
-use std::collections::HashSet;
+use nucleo::imagens::{self, Pedido, Situacao};
+use std::path::PathBuf;
 use windows_reactor::*;
 
 /// Largura ideal de uma capa; a real se ajusta para preencher a linha.
@@ -22,16 +22,6 @@ const TEXTO_CAPA: f64 = 64.0;
 /// Altura do cartão de capa com esta largura.
 pub fn altura_capa(largura: f64) -> f64 {
     largura * 1.5 + TEXTO_CAPA
-}
-
-thread_local! {
-    /// Logos que não abriram; no lugar deles aparecem as iniciais.
-    static FALHAS: RefCell<HashSet<String>> = RefCell::default();
-}
-
-/// `true` na primeira vez que a imagem falha.
-pub fn falhou(url: String) -> bool {
-    FALHAS.with_borrow_mut(|f| f.insert(url))
 }
 
 /// Quantas colunas cabem e a largura de cada uma.
@@ -69,8 +59,86 @@ pub fn nome_tipo(t: TipoTitulo) -> &'static str {
     }
 }
 
-fn imagem(url: &Option<String>, modo: Stretch) -> Option<Image> {
-    Image::new().source(url.as_deref()?).ok().map(|i| i.stretch(modo))
+/// Imagem de uma lista, com as iniciais no lugar dela até chegar ou quando não vem.
+struct Foto {
+    arquivo: Option<PathBuf>,
+    /// Enquanto existe, a imagem está sendo buscada; ao sair da tela, o pedido é desfeito.
+    _pedido: Option<Pedido>,
+}
+
+#[derive(Clone, PartialEq)]
+struct DaFoto {
+    url: String,
+    letras: String,
+    tamanho: f64,
+    modo: Stretch,
+    /// O destaque e os logos vêm antes das capas das fileiras, criadas primeiro.
+    urgente: bool,
+}
+
+impl Component for Foto {
+    type Input = DaFoto;
+    /// Onde a imagem ficou; nada quando não veio ou não abriu.
+    type Message = Option<PathBuf>;
+
+    fn create(d: &DaFoto, context: &ComponentContext<Self>) -> Self {
+        let (arquivo, pedido) = match imagens::situacao(&d.url) {
+            Situacao::Pronta(p) => (Some(p), None),
+            Situacao::Falhou => (None, None),
+            Situacao::Falta => {
+                let c = context.completion();
+                (
+                    None,
+                    Some(imagens::pedir(&d.url, d.urgente, move |p| _ = c.complete(p))),
+                )
+            }
+        };
+        Self {
+            arquivo,
+            _pedido: pedido,
+        }
+    }
+
+    fn update(&mut self, arquivo: Self::Message, _: &ComponentContext<Self>) {
+        self.arquivo = arquivo;
+    }
+
+    fn view(&self, d: &DaFoto, context: &mut ViewContext<Self>) -> View {
+        let imagem = self.arquivo.as_ref().and_then(|p| Image::new().source_file(p).ok());
+        match imagem {
+            Some(i) => i
+                .stretch(d.modo)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Center)
+                .on_failed(context.message(None))
+                .into(),
+            None => letras(&d.letras, d.tamanho).into(),
+        }
+    }
+}
+
+fn letras(t: &str, tamanho: f64) -> TextBlock {
+    texto(t, tamanho)
+        .horizontal_alignment(HorizontalAlignment::Center)
+        .opacity(0.5)
+}
+
+/// A chave é o endereço: outra imagem é outro componente, e o pedido da anterior cai.
+fn foto(url: &Option<String>, nome: &str, tamanho: f64, modo: Stretch, urgente: bool) -> KeyedView {
+    match url {
+        Some(u) => keyed(
+            u.as_str(),
+            // Sem chave própria: ela valeria para a janela toda, e a mesma capa se repete nas fileiras.
+            View::component::<Foto>(DaFoto {
+                url: u.clone(),
+                letras: iniciais(nome),
+                tamanho,
+                modo,
+                urgente,
+            }),
+        ),
+        None => keyed("letras", letras(&iniciais(nome), tamanho)),
+    }
 }
 
 /// Coração no canto do cartão: discreto até ser marcado.
@@ -194,7 +262,7 @@ pub fn capa(c: &Capa, dados: &Dados, fichas: &Fichas, cores: &Cores, e: &Enviar)
     let cartaz = Grid::new()
         .rows([GridLength::STAR, GridLength::Pixel(TEXTO_CAPA)])
         .children((
-            poster(&url, nome, 28.0, camadas),
+            poster(&url, nome, 28.0, false, camadas),
             StackPanel::new()
                 .grid_row(1)
                 .margin(Thickness::new(4.0, 8.0, 4.0, 0.0))
@@ -227,27 +295,15 @@ pub fn capa(c: &Capa, dados: &Dados, fichas: &Fichas, cores: &Cores, e: &Enviar)
 }
 
 /// O pôster e o que vai por cima dele. As iniciais ficam atrás, para quando a imagem não vem.
-fn poster(url: &Option<String>, nome: &str, letra: f64, sobre: Vec<KeyedView>) -> Border {
-    let mut v = vec![keyed(
-        "letras",
-        texto(iniciais(nome), letra)
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .opacity(0.5),
-    )];
-    if let Some(i) = imagem(url, Stretch::UniformToFill) {
-        v.push(keyed(
-            format!("i:{}", url.as_deref().unwrap_or("")),
-            i.horizontal_alignment(HorizontalAlignment::Center)
-                .vertical_alignment(VerticalAlignment::Center),
-        ));
-    }
+fn poster(url: &Option<String>, nome: &str, letra: f64, urgente: bool, sobre: Vec<KeyedView>) -> Border {
+    let mut v = vec![foto(url, nome, letra, Stretch::UniformToFill, urgente)];
     v.extend(sobre);
     cartao().content(Grid::new().keyed_children(v))
 }
 
 /// Capa da página do título e do destaque; a altura segue a proporção de um pôster.
 pub fn capa_grande(url: &Option<String>, nome: &str, largura: f64) -> Border {
-    poster(url, nome, largura * 0.22, Vec::new())
+    poster(url, nome, largura * 0.22, true, Vec::new())
         .width(largura)
         .height(largura * 1.5)
 }
@@ -266,26 +322,14 @@ fn iniciais(nome: &str) -> String {
 }
 
 /// Logo do canal ou, sem ele, as iniciais.
-pub fn logo(url: &Option<String>, nome: &str, tamanho: f64, e: &Enviar) -> Grid {
-    let url = url
-        .as_ref()
-        .filter(|u| FALHAS.with_borrow(|f| !f.contains(u.as_str())))
-        .cloned();
-    let mut v = vec![keyed(
-        "letras",
-        texto(iniciais(nome), tamanho * 0.36)
-            .font_weight(FontWeight::SEMI_BOLD)
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .opacity(if url.is_some() { 0.0 } else { 0.7 }),
-    )];
-    if let Some(i) = imagem(&url, Stretch::Uniform) {
-        let (envio, u) = (e.clone(), url.clone().unwrap_or_default());
-        v.push(keyed(
-            url.as_deref().unwrap_or(""),
-            i.on_failed(move || _ = envio.send(Message::ImagemFalhou(u.clone()))),
-        ));
-    }
-    Grid::new().width(tamanho * 1.5).height(tamanho).keyed_children(v)
+pub fn logo(url: &Option<String>, nome: &str, tamanho: f64) -> Grid {
+    Grid::new().width(tamanho * 1.5).height(tamanho).keyed_children([foto(
+        url,
+        nome,
+        tamanho * 0.36,
+        Stretch::Uniform,
+        true,
+    )])
 }
 
 pub fn canal(c: &Canal, guia: &Guia, dados: &Dados, cores: &Cores, e: &Enviar) -> View {
@@ -361,7 +405,7 @@ fn quadro(
                 nome,
                 ao(e, acao),
                 Grid::new().rows([GridLength::STAR, GridLength::Auto]).children((
-                    logo(url, nome, 56.0, e).horizontal_alignment(HorizontalAlignment::Center),
+                    logo(url, nome, 56.0).horizontal_alignment(HorizontalAlignment::Center),
                     StackPanel::new()
                         .grid_row(1)
                         .spacing(4.0)

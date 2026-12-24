@@ -1,6 +1,6 @@
 [package]
 name = "sharktv"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Canais, filmes e séries das suas listas, em Rust e WinUI 3"
 

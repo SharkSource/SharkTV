@@ -8,6 +8,7 @@ use super::ritmo::Ritmo;
 use super::tela::{Quadro, Tela};
 use super::{Demux, Pacote, SEGUNDO, Tempo, Trilha, fonte};
 use crate::formato::Fonte;
+use crate::imagens;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -64,6 +65,11 @@ type Avisar = Arc<dyn Fn() + Send + Sync>;
 const FILA_BYTES: usize = 24 * 1024 * 1024;
 const FILA_MAXIMA: usize = 80 * 1024 * 1024;
 const FILA_TEMPO: Tempo = 12 * SEGUNDO;
+/// Depois que o vídeo parou por falta de rede, vale guardar mais.
+const FILA_TEMPO_RUIM: Tempo = 45 * SEGUNDO;
+const CAIU: &str = "A conexão caiu. Tentando de novo…";
+/// Quanto esperar a rede voltar antes de desistir do que estava tocando.
+const PACIENCIA: Duration = Duration::from_secs(300);
 /// Quadros prontos, esperando a hora de aparecer.
 const PRONTOS: usize = 3;
 
@@ -135,6 +141,7 @@ impl Player {
             avisar: Arc::clone(&self.avisar),
         });
         self.atual = Some(Arc::clone(&n));
+        imagens::com_video(self.tela.is_some());
         let criar = |nome: &str, f: Box<dyn FnOnce() + Send>| {
             _ = thread::Builder::new().name(nome.into()).stack_size(512 * 1024).spawn(f);
         };
@@ -160,6 +167,7 @@ impl Player {
             drop(i);
             n.dados.notify_all();
             n.espaco.notify_all();
+            imagens::com_video(false);
             if let Some(t) = &self.tela {
                 t.apagar();
             }
@@ -292,6 +300,10 @@ struct Interno {
     alcancando: bool,
     /// Já tocou nesta série: uma nova espera guarda mais folga.
     tocou: bool,
+    /// Vezes em que a rede não deu conta.
+    travadas: u32,
+    /// Ponto em que a fonte que está sendo aberta vai começar.
+    retomada: Tempo,
     relogio: Relogio,
     busca: Option<Tempo>,
     escolher: Option<u32>,
@@ -332,7 +344,10 @@ impl Interno {
             fase: self.fase(),
             erro: self.erro.clone(),
             aviso: self.aviso.clone(),
-            posicao: self.busca.unwrap_or_else(|| self.relogio.agora()),
+            posicao: self.busca.unwrap_or_else(|| match self.relogio.base {
+                None if self.fase_geral == Fase::Abrindo => self.retomada,
+                _ => self.relogio.agora(),
+            }),
             duracao: self.duracao,
             audios: self.audios.clone(),
             audio: self.audio_atual,
@@ -415,14 +430,32 @@ impl Interno {
         self.relogio.fixar(inicio);
     }
 
+    /// Acabou o que havia para tocar: espera a rede encher de novo.
+    fn faltou(&mut self) {
+        if !self.carregando {
+            self.carregando = true;
+            self.travadas += 1;
+        }
+    }
+
+    /// Quanto guardar antes de voltar a tocar; cresce a cada parada, para elas não se repetirem.
+    fn reserva(&self) -> Tempo {
+        if self.tocou {
+            (2 * SEGUNDO * Tempo::from(self.travadas.max(1))).min(8 * SEGUNDO)
+        } else {
+            SEGUNDO * 7 / 10
+        }
+    }
+
     fn conferir_espaco(&mut self) {
+        let tempo = if self.travadas > 0 { FILA_TEMPO_RUIM } else { FILA_TEMPO };
         let guardado = Self::tempo_guardado(self.principal());
         let falta_um = self.tem_video && self.audio_atual.is_some() && (self.video.is_empty() || self.audio.is_empty());
         self.cheio = if self.cheio {
             // Só volta a ler depois de abrir espaço: a rede trabalha em blocos e descansa.
-            self.bytes > FILA_BYTES * 3 / 4 || guardado > FILA_TEMPO * 3 / 4
+            self.bytes > FILA_BYTES * 3 / 4 || guardado > tempo * 3 / 4
         } else {
-            self.bytes > FILA_MAXIMA || (!falta_um && (self.bytes > FILA_BYTES || guardado > FILA_TEMPO))
+            self.bytes > FILA_MAXIMA || (!falta_um && (self.bytes > FILA_BYTES || guardado > tempo))
         };
     }
 
@@ -512,16 +545,37 @@ enum Saiu {
     Falhou(String),
 }
 
-fn rede(n: &Nucleo, fontes: &[Fonte], primeira: usize, inicio: Tempo, altura: u32) {
+fn rede(n: &Nucleo, fontes: &[Fonte], mut primeira: usize, inicio: Tempo, altura: u32) {
     decod::iniciar_thread();
     let mut motivo = String::from("nenhum endereço para tocar");
     let mut onde = inicio;
-    for passo in 0..fontes.len() {
+    // A última que tocou, e desde quando nada toca.
+    let mut boa = None;
+    let mut parou = Instant::now();
+    let mut passo = 0;
+    let mut voltas: u32 = 0;
+    loop {
+        if passo == fontes.len() {
+            // Todas falharam, mas uma tocava há pouco: é a rede, não o canal.
+            let Some(b) = boa.filter(|_| parou.elapsed() < PACIENCIA) else {
+                break;
+            };
+            voltas += 1;
+            n.mudar(|i| i.aviso = CAIU.into());
+            for _ in 0..(voltas * 2).min(5) * 10 {
+                if !n.vivo() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            (primeira, passo) = (b, 0);
+        }
         let qual = (primeira + passo) % fontes.len();
+        passo += 1;
         // Uma fonte que já tocou merece novas tentativas antes da próxima.
         let mut tentativas = 0;
         loop {
-            n.mudar(|i| {
+            let quadros = n.mudar(|i| {
                 i.fase_geral = Fase::Abrindo;
                 i.fonte = qual;
                 i.recusada = None;
@@ -532,7 +586,12 @@ fn rede(n: &Nucleo, fontes: &[Fonte], primeira: usize, inicio: Tempo, altura: u3
                 i.legenda = None;
                 i.imagem = (0, 0);
                 i.aviso.clear();
+                if voltas > 0 {
+                    i.aviso = CAIU.into();
+                }
                 i.esvaziar(None);
+                i.retomada = onde;
+                i.quadros
             });
             let comeco = Instant::now();
             let saiu = match fonte::abrir(&fontes[qual], altura) {
@@ -544,15 +603,24 @@ fn rede(n: &Nucleo, fontes: &[Fonte], primeira: usize, inicio: Tempo, altura: u3
             }
             let Saiu::Falhou(e) = saiu else { return };
             motivo = e;
-            let (tocou, recusada) = {
+            let (tocou, desta_vez, recusada) = {
                 let i = n.trancar();
                 if i.duracao.is_some() && i.relogio.base.is_some() {
                     onde = i.relogio.agora();
                 }
-                (i.quadros > 0 || i.tocou, i.recusada.is_some())
+                (
+                    i.quadros > 0 || i.tocou,
+                    i.quadros > quadros || i.tocou,
+                    i.recusada.is_some(),
+                )
             };
             if comeco.elapsed() > Duration::from_secs(60) {
                 tentativas = 0;
+            }
+            if desta_vez && !recusada {
+                boa = Some(qual);
+                parou = Instant::now();
+                voltas = 0;
             }
             tentativas += 1;
             if !tocou || recusada || tentativas > 2 {
@@ -591,6 +659,7 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
         }
     }
     n.mudar(|i| {
+        i.aviso.clear();
         i.duracao = duracao;
         i.legendas = legendas;
         i.legenda = legenda.flatten();
@@ -670,7 +739,17 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
                 continue;
             }
         }
+        d.folga({
+            let i = n.trancar();
+            Interno::tempo_guardado(i.principal())
+        });
         let lido = d.proximo();
+        if d.reler() {
+            let mut i = n.trancar();
+            let t = i.relogio.agora();
+            i.busca.get_or_insert(t);
+            continue;
+        }
         let falas = d.falas();
         if !falas.is_empty() {
             let mut i = n.trancar();
@@ -713,7 +792,7 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
                 }
                 i.conferir_espaco();
                 if i.carregando {
-                    let precisa = if i.tocou { 2 * SEGUNDO } else { SEGUNDO * 7 / 10 };
+                    let precisa = i.reserva();
                     if i.cheio || Interno::tempo_guardado(i.principal()) >= precisa {
                         drop(i);
                         n.mudar(|i| {
@@ -933,7 +1012,7 @@ impl<'a> Video<'a> {
                 // Acabaram os quadros: para o relógio até a rede encher de novo.
                 self.n.mudar(|i| {
                     if i.tem_video && !i.fim && i.serie == self.serie && i.video.is_empty() {
-                        i.carregando = true;
+                        i.faltou();
                     }
                 });
             }
@@ -1057,11 +1136,7 @@ fn tocar_som(n: &Nucleo) {
                 if !tem_video && !tocando {
                     n.mudar(|i| {
                         if i.serie == serie && i.audio.is_empty() {
-                            if i.fim {
-                                i.fase_geral = Fase::Fim
-                            } else {
-                                i.carregando = true
-                            }
+                            if i.fim { i.fase_geral = Fase::Fim } else { i.faltou() }
                         }
                     });
                 }

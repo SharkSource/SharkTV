@@ -60,7 +60,8 @@ gratuita: crie-a em [themoviedb.org](https://www.themoviedb.org/settings/api) e 
 ## Privacidade
 
 Listas, favoritos, histórico e a chave do TMDB ficam só no seu computador, em `%APPDATA%\SharkTV`,
-cifrados para o seu usuário do Windows. O app fala apenas com os servidores das suas listas e, para
+cifrados para o seu usuário do Windows. Capas e logos também ficam lá, sem cifra e com até 200 MB,
+para abrir mais rápido. O app fala apenas com os servidores das suas listas e, para
 notas, sinopses e placares, com IMDb, Wikidata, TMDB e ESPN. O arquivo exportado **não** é cifrado e
 pode conter o usuário e a senha das suas listas.
 

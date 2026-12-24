@@ -183,7 +183,7 @@ impl Janela {
                             .column_spacing(12.0)
                             .columns([GridLength::Auto, GridLength::STAR])
                             .children((
-                                logo(&canal.logo, &canal.nome, 32.0, &envio),
+                                logo(&canal.logo, &canal.nome, 32.0),
                                 linha(&canal.nome, CORPO)
                                     .grid_column(1)
                                     .margin(Thickness::new(0.0, 0.0, 8.0, 0.0)),

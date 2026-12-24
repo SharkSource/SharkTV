@@ -117,6 +117,12 @@ pub(crate) trait Demux: Send {
     fn duracao(&self) -> Option<Tempo> {
         None
     }
+    /// Quanto já está pronto à frente da tela, informado antes de cada leitura.
+    fn folga(&mut self, _t: Tempo) {}
+    /// `true` uma vez, quando a fonte precisa ser relida do ponto que está na tela.
+    fn reler(&mut self) -> bool {
+        false
+    }
     /// Trilha de áudio que será tocada; as outras podem ser descartadas na leitura.
     fn escolher_audio(&mut self, _id: u32) {}
     /// Número e nome das legendas em texto.

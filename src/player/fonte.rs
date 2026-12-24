@@ -107,10 +107,10 @@ impl Demux for FonteTs {
                 }
                 caiu => {
                     self.quedas += 1;
-                    if self.quedas > 4 {
+                    if self.quedas > 8 {
                         return Err(caiu.err().unwrap_or_else(|| falha("o canal parou de transmitir")));
                     }
-                    std::thread::sleep(Duration::from_millis(300 * u64::from(self.quedas)));
+                    std::thread::sleep(Duration::from_millis(300 * u64::from(self.quedas.min(7))));
                     if let Ok(a) = rede::abrir(&self.fonte, None) {
                         self.corpo = a.corpo;
                         self.ts.limpar();

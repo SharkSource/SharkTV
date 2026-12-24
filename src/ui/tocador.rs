@@ -985,7 +985,7 @@ impl Janela {
                             .column_spacing(12.0)
                             .columns([GridLength::Auto, GridLength::STAR])
                             .children((
-                                logo(&c.logo, &c.nome, 32.0, &e),
+                                logo(&c.logo, &c.nome, 32.0),
                                 StackPanel::new()
                                     .grid_column(1)
                                     .vertical_alignment(VerticalAlignment::Center)
@@ -1044,7 +1044,7 @@ impl Janela {
                     .column_spacing(12.0)
                     .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                     .children((
-                        logo(&f.capa, &f.nome, 40.0, e),
+                        logo(&f.capa, &f.nome, 40.0),
                         StackPanel::new()
                             .grid_column(1)
                             .vertical_alignment(VerticalAlignment::Center)
