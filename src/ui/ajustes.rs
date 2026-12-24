@@ -1,0 +1,460 @@
+//! Listas, qualidade e privacidade.
+
+use super::paginas::combo;
+use super::tema::*;
+use super::tocador::{CORES, TAMANHOS};
+use super::{Acao, Enviar, Janela, Message, ao};
+use nucleo::dados::{Legenda, Lista};
+use std::path::PathBuf;
+use std::rc::Rc;
+use windows_reactor::*;
+
+/// Lista sendo adicionada.
+#[derive(Clone, Default)]
+pub struct Formulario {
+    /// 0: Saimo, 1: link, 2: arquivo.
+    pub tipo: usize,
+    pub primeiro: String,
+    pub segundo: String,
+}
+
+const TIPOS: [&str; 3] = ["Lista do Saimo TV", "Link M3U ou Xtream", "Arquivo M3U"];
+const ALTURAS: [(u32, &str); 4] = [
+    (480, "480p, economiza internet"),
+    (720, "720p"),
+    (1080, "1080p"),
+    (4320, "A maior disponível"),
+];
+
+fn eh_link(t: &str) -> bool {
+    let t = t.trim();
+    t.starts_with("http://") || t.starts_with("https://")
+}
+
+/// Só o servidor: o resto do link pode ter usuário e senha.
+fn servidor(url: &str) -> &str {
+    let depois = url.split("://").nth(1).unwrap_or(url);
+    let s = depois.split(['/', '?']).next().unwrap_or(depois);
+    s.rsplit('@').next().unwrap_or(s)
+}
+
+impl Formulario {
+    /// A lista pronta para guardar, se o que foi preenchido basta.
+    pub fn lista(&self) -> Option<Lista> {
+        let (a, b) = (self.primeiro.trim(), self.segundo.trim());
+        let vale = |t: &str| t.is_empty() || eh_link(t);
+        match self.tipo {
+            0 => (vale(a) && vale(b) && !(a.is_empty() && b.is_empty())).then(|| Lista::Saimo {
+                canais: a.into(),
+                filmes: b.into(),
+            }),
+            1 => eh_link(a).then(|| Lista::Link {
+                nome: servidor(a).into(),
+                url: a.into(),
+            }),
+            _ => (!a.is_empty()).then(|| {
+                let caminho = PathBuf::from(a);
+                Lista::Arquivo {
+                    nome: caminho.file_stem().unwrap_or_default().to_string_lossy().into(),
+                    caminho,
+                }
+            }),
+        }
+    }
+}
+
+fn campo(
+    rotulo: &str,
+    dica: &str,
+    valor: &str,
+    e: &Enviar,
+    mudar: impl Fn(String) -> Formulario + 'static,
+) -> StackPanel {
+    StackPanel::new().spacing(6.0).children((
+        texto(rotulo, CORPO),
+        TextBox::new()
+            .automation_name(rotulo)
+            .placeholder_text(dica)
+            .text(valor)
+            .on_text_changed(e.callback(move |t: Rc<str>| Message::Acao(Acao::Formulario(mudar(t.to_string()))))),
+    ))
+}
+
+impl Janela {
+    fn adicionar(&self, e: &Enviar) -> View {
+        let f = &self.formulario;
+        let c = cores(self.esquema);
+        let tipos = pilulas(
+            TIPOS
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    let novo = Formulario {
+                        tipo: i,
+                        ..Formulario::default()
+                    };
+                    (n.to_string(), f.tipo == i, ao(e, Acao::Formulario(novo)))
+                })
+                .collect(),
+        );
+        let com = |segundo: bool| {
+            let f = f.clone();
+            move |t: String| {
+                let mut f = f.clone();
+                if segundo {
+                    f.segundo = t
+                } else {
+                    f.primeiro = t
+                }
+                f
+            }
+        };
+        let mut v = vec![keyed("tipos", tipos)];
+        match f.tipo {
+            0 => {
+                v.push(keyed(
+                    "a",
+                    campo("Endereço dos canais", "https://…", &f.primeiro, e, com(false)),
+                ));
+                v.push(keyed(
+                    "b",
+                    campo("Endereço dos filmes e séries", "https://…", &f.segundo, e, com(true)),
+                ));
+            }
+            1 => v.push(keyed(
+                "c",
+                campo("Link da lista", "https://…", &f.primeiro, e, com(false)),
+            )),
+            _ => v.push(keyed(
+                "d",
+                Grid::new()
+                    .column_spacing(8.0)
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        campo("Arquivo", "Caminho do arquivo .m3u", &f.primeiro, e, com(false)),
+                        Button::new()
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Bottom)
+                            .on_click(ao(e, Acao::EscolherArquivo))
+                            .content("Procurar…"),
+                    )),
+            )),
+        }
+        let ajuda = match f.tipo {
+            0 => "Os mesmos endereços usados no Saimo TV. Um dos dois já basta.",
+            1 => "Serve o link .m3u ou o get.php com usuário e senha, dado pelo seu provedor.",
+            _ => "O arquivo é lido de novo a cada abertura do app.",
+        };
+        v.push(keyed(
+            "ajuda",
+            texto(ajuda, LEGENDA)
+                .foreground(c.fraco)
+                .text_wrapping(TextWrapping::Wrap),
+        ));
+        v.push(keyed(
+            "adicionar",
+            Button::new()
+                .style(ButtonStyle::Accent)
+                .is_enabled(f.lista().is_some())
+                .on_click(ao(e, Acao::AdicionarLista))
+                .content("Adicionar lista"),
+        ));
+        cartao()
+            .padding(20.0)
+            .content(StackPanel::new().spacing(14.0).keyed_children(v))
+            .into()
+    }
+
+    pub(super) fn boas_vindas(&self, e: &Enviar) -> StackPanel {
+        StackPanel::new()
+            .spacing(16.0)
+            .max_width(720.0)
+            .margin(Thickness::new(MARGEM, 48.0, MARGEM, 24.0))
+            .children((
+                titulo("Adicione a sua lista"),
+                texto(
+                    "O SharkTV toca as listas que você já tem. Elas ficam guardadas só neste computador, cifradas para o seu usuário do Windows.",
+                    CORPO,
+                )
+                .foreground(cores(self.esquema).fraco)
+                .text_wrapping(TextWrapping::Wrap),
+                self.adicionar(e),
+            ))
+    }
+
+    fn uma_lista(&self, i: usize, l: &Lista, c: &Cores, e: &Enviar) -> KeyedView {
+        let (nome, detalhe) = match l {
+            Lista::Saimo { canais, filmes } => (
+                "Lista do Saimo TV".to_string(),
+                match (canais.is_empty(), filmes.is_empty()) {
+                    (false, false) => format!("Canais, filmes e séries · {}", servidor(canais)),
+                    (false, true) => format!("Canais · {}", servidor(canais)),
+                    _ => format!("Filmes e séries · {}", servidor(filmes)),
+                },
+            ),
+            Lista::Link { nome, .. } => (nome.clone(), "Link M3U ou Xtream".into()),
+            Lista::Arquivo { nome, caminho } => (nome.clone(), caminho.to_string_lossy().into_owned()),
+        };
+        keyed(
+            format!("{i}:{nome}"),
+            cartao().padding(Thickness::xy(16.0, 12.0)).content(
+                Grid::new()
+                    .column_spacing(12.0)
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        StackPanel::new()
+                            .spacing(2.0)
+                            .children((linha(&nome, CORPO), linha(detalhe, LEGENDA).foreground(c.fraco))),
+                        Grid::new().grid_column(1).children((botao_icone(
+                            glifo::APAGAR,
+                            "Remover lista",
+                            ao(e, Acao::RemoverLista(i)),
+                        ),)),
+                    )),
+            ),
+        )
+    }
+
+    pub(super) fn ajustes(&self, e: &Enviar) -> View {
+        let c = cores(self.esquema);
+        let grupo = |t: &str| {
+            texto(t, SUBTITULO)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .margin(Thickness::new(0.0, 14.0, 0.0, 0.0))
+                .automation_heading_level(AutomationHeadingLevel::Level2)
+        };
+        let opcao = |nome: &str, detalhe: &str, controle: View| {
+            cartao().padding(Thickness::xy(16.0, 12.0)).content(
+                Grid::new()
+                    .column_spacing(16.0)
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        StackPanel::new()
+                            .spacing(2.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .children((
+                                texto(nome, CORPO),
+                                texto(detalhe, LEGENDA)
+                                    .foreground(c.fraco)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            )),
+                        Grid::new()
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .children((controle,)),
+                    )),
+            )
+        };
+        let mut v = vec![keyed("titulo", titulo("Ajustes")), keyed("listas", grupo("Listas"))];
+        v.extend(
+            self.dados
+                .listas
+                .iter()
+                .enumerate()
+                .map(|(i, l)| self.uma_lista(i, l, &c, e)),
+        );
+        if !self.dados.listas.is_empty() {
+            let situacao = if self.carregando {
+                "Carregando…".to_string()
+            } else {
+                format!(
+                    "{} canais, {} filmes e séries, {} rádios",
+                    self.canais.len(),
+                    self.titulos.len(),
+                    self.radios.len()
+                )
+            };
+            v.push(keyed(
+                "atualizar",
+                opcao(
+                    "Atualizar listas",
+                    &situacao,
+                    Button::new()
+                        .is_enabled(!self.carregando)
+                        .on_click(ao(e, Acao::Atualizar))
+                        .content("Atualizar agora")
+                        .into(),
+                ),
+            ));
+        }
+        v.push(keyed("nova", self.adicionar(e)));
+        v.push(keyed("reproducao", grupo("Reprodução")));
+        let atual = ALTURAS
+            .iter()
+            .position(|a| a.0 >= self.dados.altura_maxima)
+            .unwrap_or(2);
+        v.push(keyed(
+            "qualidade",
+            opcao(
+                "Qualidade máxima",
+                "Usada quando o canal oferece mais de uma. Vale a partir do próximo vídeo.",
+                ComboBox::new()
+                    .min_width(220.0)
+                    .automation_name("Qualidade máxima")
+                    .items_source(ALTURAS.map(|a| a.1.to_string()))
+                    .selected_index(atual)
+                    .on_selection_changed(
+                        e.callback(|i: Option<usize>| Message::Acao(Acao::Altura(ALTURAS[i.unwrap_or(2)].0))),
+                    )
+                    .into(),
+            ),
+        ));
+        let l = &self.dados.legenda;
+        for (chave, nome, opcoes, atual) in [
+            ("letra", "Tamanho da legenda", TAMANHOS, l.tamanho),
+            ("cor", "Cor da legenda", CORES, l.cor),
+        ] {
+            let l = l.clone();
+            let mudar = move |i: usize| {
+                let i = i as u8;
+                Acao::Legenda(if chave == "cor" {
+                    Legenda { cor: i, ..l.clone() }
+                } else {
+                    Legenda {
+                        tamanho: i,
+                        ..l.clone()
+                    }
+                })
+            };
+            let opcoes = opcoes.map(String::from).to_vec();
+            v.push(keyed(
+                chave,
+                opcao(
+                    nome,
+                    "Também muda no botão de legendas do player.",
+                    combo(nome, 220.0, opcoes, usize::from(atual), e, mudar),
+                ),
+            ));
+        }
+        v.push(keyed("informacoes", grupo("Notas e sinopses")));
+        v.push(keyed(
+            "tmdb",
+            cartao().padding(Thickness::xy(16.0, 12.0)).content(
+                StackPanel::new().spacing(10.0).children((
+                    texto("Chave do TMDB, para sinopses em português", CORPO),
+                    texto(
+                        "As notas do IMDb funcionam sem chave. Para as sinopses, crie uma conta gratuita no TMDB, peça uma chave de API e cole aqui. Ela fica cifrada neste computador.",
+                        LEGENDA,
+                    )
+                    .foreground(c.fraco)
+                    .text_wrapping(TextWrapping::Wrap),
+                    Grid::new()
+                        .column_spacing(8.0)
+                        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                        .children((
+                            TextBox::new()
+                                .automation_name("Chave do TMDB")
+                                .placeholder_text("Chave da API ou token de leitura")
+                                .text(&self.chave)
+                                .on_text_changed(e.callback(|t: Rc<str>| Message::Acao(Acao::ChaveTmdb(t.to_string())))),
+                            Button::new()
+                                .grid_column(1)
+                                .is_enabled(self.chave.trim() != self.dados.chave_tmdb)
+                                .on_click(ao(e, Acao::GuardarChave))
+                                .content("Guardar"),
+                            HyperlinkButton::new()
+                                .grid_column(2)
+                                .on_click(ao(e, Acao::Pagina("https://www.themoviedb.org/settings/api".into())))
+                                .content("Conseguir uma chave"),
+                        )),
+                )),
+            ),
+        ));
+        v.push(keyed("copia", grupo("Cópia dos dados")));
+        v.push(keyed(
+            "exportar",
+            opcao(
+                "Exportar e importar",
+                "Favoritos, histórico, vistos e listas em um arquivo. Ele não é cifrado e pode conter o usuário e a senha das suas listas: guarde-o em lugar seguro. Importar soma ao que já existe.",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new().on_click(ao(e, Acao::Exportar)).content("Exportar…"),
+                        Button::new().on_click(ao(e, Acao::Importar)).content("Importar…"),
+                    ))
+                    .into(),
+            ),
+        ));
+        v.push(keyed("conteudo", grupo("Conteúdo e privacidade")));
+        v.push(keyed(
+            "adulto",
+            opcao(
+                "Mostrar conteúdo adulto",
+                "Desligado, canais e títulos adultos das listas ficam escondidos.",
+                ToggleSwitch::new()
+                    .is_on(self.dados.mostrar_adulto)
+                    .automation_name("Mostrar conteúdo adulto")
+                    .on_content("")
+                    .off_content("")
+                    .on_toggled(e.callback(|s: bool| Message::Acao(Acao::Adulto(s))))
+                    .into(),
+            ),
+        ));
+        v.push(keyed(
+            "historico",
+            opcao(
+                "Histórico",
+                "Apaga “Continuar assistindo” e o último canal. Os favoritos ficam.",
+                Button::new()
+                    .is_enabled(!self.dados.continuar.is_empty() || self.dados.ultimo_canal.is_some())
+                    .on_click(ao(e, Acao::LimparHistorico))
+                    .content("Limpar")
+                    .into(),
+            ),
+        ));
+        v.push(keyed(
+            "versao",
+            texto(concat!("SharkTV ", env!("CARGO_PKG_VERSION")), LEGENDA)
+                .foreground(c.fraco)
+                .margin(Thickness::new(0.0, 14.0, 0.0, 0.0)),
+        ));
+        v.push(keyed(
+            "creditos",
+            texto(
+                "Notas: informações cedidas pelo IMDb (https://www.imdb.com), usadas com permissão. Sinopses: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB. Placares: ESPN.",
+                LEGENDA,
+            )
+            .foreground(c.fraco)
+            .text_wrapping(TextWrapping::Wrap),
+        ));
+        ScrollView::new()
+            .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Hidden)
+            .content(
+                StackPanel::new()
+                    .spacing(8.0)
+                    .max_width(1000.0)
+                    .margin(Thickness::new(MARGEM, 20.0, MARGEM, 28.0))
+                    .keyed_children(v),
+            )
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn link_nao_mostra_senha() {
+        assert_eq!(servidor("http://ex.com:80/get.php?username=u&password=p"), "ex.com:80");
+        assert_eq!(servidor("https://u:p@ex.com/l.m3u"), "ex.com");
+    }
+
+    #[test]
+    fn formulario_confere_os_campos() {
+        let f = |tipo, a: &str, b: &str| {
+            Formulario {
+                tipo,
+                primeiro: a.into(),
+                segundo: b.into(),
+            }
+            .lista()
+        };
+        assert!(f(0, "", "").is_none());
+        assert!(f(0, "https://x/", "").is_some());
+        assert!(f(0, "https://x/", "y").is_none());
+        assert!(f(1, "x", "").is_none());
+        assert!(matches!(f(2, "C:/a/minha.m3u", ""), Some(Lista::Arquivo { nome, .. }) if nome == "minha"));
+    }
+}

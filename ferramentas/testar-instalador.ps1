@@ -1,0 +1,63 @@
+# Instala, abre e desinstala o SharkTV de verdade, conferindo cada etapa.
+#
+# Feito para uma máquina descartável: no fim, o programa fica desinstalado.
+
+param([Parameter(Mandatory)] [string] $Pacotes)
+
+$ErrorActionPreference = 'Stop'
+if (-not $env:CI) { throw 'Este teste desinstala o SharkTV. Para rodá-lo mesmo assim, defina CI=true.' }
+
+$app = "$env:LOCALAPPDATA\Programs\SharkTV"
+$dados = "$env:APPDATA\SharkTV"
+$executavel = "$app\SharkTV.exe"
+$atalho = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SharkTV.lnk"
+$silencioso = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+
+function Conferir([string] $oque, $resultado) {
+    if (-not $resultado) { throw "FALHOU: $oque" }
+    Write-Host "ok: $oque"
+}
+
+function Esperar([int] $segundos, [scriptblock] $condicao) {
+    $relogio = [Diagnostics.Stopwatch]::StartNew()
+    while ($relogio.Elapsed.TotalSeconds -lt $segundos) {
+        if (& $condicao) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    $false
+}
+
+$instalador = (Get-Item "$Pacotes\sharktv-*-instalador.exe").FullName
+$zip = (Get-Item "$Pacotes\sharktv-*-x64.zip").FullName
+$temporaria = Join-Path ([IO.Path]::GetTempPath()) "sharktv-teste-$PID"
+Expand-Archive $zip $temporaria
+
+$registro = "$temporaria\instalacao.log"
+$processo = Start-Process $instalador -ArgumentList ($silencioso + "/LOG=`"$registro`"") -PassThru -Wait
+if ($processo.ExitCode) { Get-Content $registro | Select-Object -Last 40 }
+Conferir "instalação terminou com código $($processo.ExitCode)" ($processo.ExitCode -eq 0)
+Conferir 'o executável é o de 64 bits do pacote' ((Get-FileHash $executavel).Hash -eq (Get-FileHash "$temporaria\SharkTV.exe").Hash)
+Conferir 'licenças instaladas' ((Test-Path "$app\LICENSE.md") -and (Test-Path "$app\LICENCAS-DE-TERCEIROS.txt"))
+Conferir 'atalho no Menu Iniciar' (Test-Path $atalho)
+Conferir 'o Windows App Runtime foi junto' (Test-Path "$app\Microsoft.ui.xaml.dll")
+
+# A janela só aparece se o executável encontrar o runtime que foi junto.
+$env:SHARKTV_DADOS = "$temporaria\dados"
+$janela = Start-Process $executavel -PassThru
+$env:SHARKTV_DADOS = $null
+$apareceu = Esperar 60 { $janela.Refresh(); $janela.HasExited -or $janela.MainWindowHandle -ne 0 }
+Conferir 'a janela abriu' ($apareceu -and -not $janela.HasExited)
+
+# Continua aberta de propósito: o desinstalador precisa fechá-la.
+$criada = -not (Test-Path $dados)
+New-Item -ItemType Directory -Force $dados | Out-Null
+$antes = @(Get-ChildItem $dados -Recurse -File).Count
+$processo = Start-Process "$app\unins000.exe" -ArgumentList $silencioso -PassThru -Wait
+Conferir "desinstalação terminou com código $($processo.ExitCode)" ($processo.ExitCode -eq 0)
+Conferir 'o programa foi fechado e removido' (Esperar 30 { $janela.HasExited -and -not (Test-Path $app) })
+Conferir 'atalho removido' (Esperar 10 { -not (Test-Path $atalho) })
+Conferir 'os dados ficaram' ((Test-Path $dados) -and @(Get-ChildItem $dados -Recurse -File).Count -eq $antes)
+
+if ($criada) { Remove-Item $dados -Recurse -Force }
+Remove-Item $temporaria -Recurse -Force
+Write-Host 'instalador aprovado'

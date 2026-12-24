@@ -1,0 +1,4 @@
+* text=auto eol=lf
+tests/dados/** -text
+*.png binary
+*.ico binary

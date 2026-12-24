@@ -1,0 +1,87 @@
+<p align="center">
+  <img src="assets/sharktv.png" width="128" alt="Logo do SharkTV: uma TV com uma barbatana de tubarão">
+</p>
+
+<h1 align="center">SharkTV</h1>
+
+Canais, filmes, séries e rádios das suas listas, em um app leve para Windows. Tudo em Rust, com
+WinUI 3 e player próprio.
+
+**O SharkTV não traz, não indica e não hospeda nenhuma lista.** Você adiciona as suas, e é
+responsável por ter direito ao que elas oferecem.
+
+**[Baixar a versão mais recente](https://github.com/SharkSource/SharkTV/releases/latest)**
+
+## Instalar
+
+- **`sharktv-…-instalador.exe`** (recomendado): instala só para o seu usuário, sem administrador. Para
+  remover, use *Aplicativos instalados*, nas Configurações do Windows.
+- **`sharktv-…-x64.zip`**: sem instalação. Extraia tudo em uma pasta e abra o `SharkTV.exe`.
+
+Requer o Windows 10 1809 ou mais novo, de 64 bits. O programa não tem assinatura digital, então o
+Windows pode exibir um aviso na primeira vez. As somas SHA-256 acompanham cada versão.
+
+## Listas aceitas
+
+| Tipo | O que informar |
+| --- | --- |
+| Saimo TV | Os mesmos endereços de canais e de filmes e séries usados no Saimo TV |
+| M3U ou Xtream | O link `.m3u`, ou o `get.php` com usuário e senha, dado pelo seu provedor |
+| Arquivo | Um `.m3u` do computador, relido a cada abertura |
+
+Fontes com proteção (DRM) ou que só tocam em um player da web não são abertas.
+
+## O que faz
+
+- **Ao vivo**: canais por categoria e guia de programação em grade.
+- **Filmes e séries**: animes, doramas, novelas e infantil em abas próprias; filtros de gênero, ano e
+  nota; nota do IMDb, classificação e país na página de cada título.
+- **Eventos**: jogos do dia com placar e o canal da sua lista que passa cada um.
+- **Continuar assistindo**, favoritos e episódios vistos.
+- **Player**: decodificação pela placa de vídeo, legendas com tamanho e cor, velocidade de 0,5x a 2x,
+  troca de áudio e de fonte, preencher a tela e teclas de mídia do Windows.
+- **Cópia dos dados** em arquivo, para levar a outro computador.
+
+| Tecla | Efeito |
+| --- | --- |
+| `Espaço` ou `K` | Pausa e continua |
+| `←` `→` | Volta ou avança 10 segundos |
+| `↑` `↓` | Volume |
+| `F`, `F11` ou dois cliques | Tela cheia |
+| `Page Up` `Page Down` | Canal ou episódio seguinte e anterior |
+| `M` | Sem som |
+| `Esc` | Sai da tela cheia ou fecha o vídeo |
+
+## Sinopses em português
+
+As notas do IMDb funcionam sem nenhuma chave. As sinopses vêm do TMDB e precisam de uma chave sua,
+gratuita: crie-a em [themoviedb.org](https://www.themoviedb.org/settings/api) e cole em *Ajustes*.
+
+## Privacidade
+
+Listas, favoritos, histórico e a chave do TMDB ficam só no seu computador, em `%APPDATA%\SharkTV`,
+cifrados para o seu usuário do Windows. O app fala apenas com os servidores das suas listas e, para
+notas, sinopses e placares, com IMDb, Wikidata, TMDB e ESPN. O arquivo exportado **não** é cifrado e
+pode conter o usuário e a senha das suas listas.
+
+## Compilar
+
+Com o [Rust](https://rustup.rs) e as ferramentas de C++ do Visual Studio:
+
+```powershell
+cargo run --release --bin SharkTV   # exige o Windows App Runtime instalado
+cargo test
+./ferramentas/empacotar.ps1         # zip e instalador em target\pacotes
+```
+
+Uma tag `vX.Y.Z` igual à versão do `Cargo.toml` gera e publica a versão.
+
+## Créditos e licença
+
+- Notas: informações cedidas pelo [IMDb](https://www.imdb.com), usadas com permissão.
+- Sinopses: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.
+- Placares: ESPN.
+- `tests/dados` tem arquivos de teste do Saimo TV, sob a licença MIT que os acompanha. O SharkTV não
+  tem vínculo com o Saimo TV.
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): uso, cópia e mudanças livres para fins não comerciais.

@@ -1,0 +1,85 @@
+name: Publicar
+
+# Uma tag v1.2.3 gera e publica a versão. Iniciado à mão, só gera os arquivos, para conferência.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gerar:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Conferir se a tag é a versão do projeto
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $versao = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_NAME -ne "v$versao") { throw "A tag é $env:GITHUB_REF_NAME, mas o Cargo.toml diz $versao." }
+      - run: cargo test --locked
+      - name: Empacotar
+        shell: pwsh
+        run: ./ferramentas/empacotar.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pacotes
+          if-no-files-found: error
+          path: |
+            target/pacotes/sharktv-*.zip
+            target/pacotes/sharktv-*.exe
+            target/pacotes/SHA256SUMS.txt
+
+  instalar:
+    needs: gerar
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pacotes
+          path: pacotes
+      - name: Instalar, abrir e desinstalar
+        shell: pwsh
+        run: ./ferramentas/testar-instalador.ps1 -Pacotes pacotes
+
+  publicar:
+    needs: instalar
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Só este passo, que não executa código do projeto, pode escrever no repositório.
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pacotes
+          path: pacotes
+      - name: Publicar
+        run: |
+          cd pacotes
+          sha256sum --check SHA256SUMS.txt
+          versao="${GITHUB_REF_NAME#v}"
+          cat > ../notas.md <<EOF
+          ## Qual baixar
+          - **\`sharktv-$versao-instalador.exe\`**: recomendado. Instala só para o seu usuário, sem administrador.
+          - **\`sharktv-$versao-x64.zip\`**: sem instalação. Extraia tudo em uma pasta e abra o \`SharkTV.exe\`.
+
+          O SharkTV não traz nenhuma lista: adicione a sua ao abrir. Requer o Windows de 64 bits.
+
+          O programa não tem assinatura digital, então o Windows pode exibir um aviso ao abri-lo pela primeira vez. As somas SHA-256 estão em \`SHA256SUMS.txt\`.
+          EOF
+          gh release create "$GITHUB_REF_NAME" ./* --verify-tag --title "SharkTV $versao" --notes-file ../notas.md --generate-notes

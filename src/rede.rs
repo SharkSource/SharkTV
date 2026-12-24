@@ -1,0 +1,336 @@
+//! HTTP: textos das listas (com cópia local) e leitura contínua para o player.
+
+use crate::dados;
+use crate::formato::Fonte;
+use std::collections::VecDeque;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::LazyLock;
+use std::time::Duration;
+use ureq::http::Response;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::{Agent, Body, ResponseExt};
+
+const AGENTE: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SharkTV/0.1";
+const LIMITE_TEXTO: u64 = 200 * 1024 * 1024;
+
+static CLIENTE: LazyLock<Agent> = LazyLock::new(|| {
+    Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .user_agent(AGENTE)
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .timeout_recv_response(Some(Duration::from_secs(12)))
+        .timeout_per_read(Some(Duration::from_secs(12)))
+        .max_idle_connections(6)
+        .max_idle_connections_per_host(2)
+        .build()
+        .into()
+});
+
+pub fn falha(e: impl ToString) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
+/// Mensagem sem endereço: os links das listas costumam levar usuário e senha.
+fn erro_http(e: ureq::Error) -> io::Error {
+    io::Error::other(match e {
+        ureq::Error::StatusCode(c) => format!("o servidor respondeu {c}"),
+        ureq::Error::Timeout(_) => "o servidor demorou demais".into(),
+        ureq::Error::HostNotFound => "servidor não encontrado".into(),
+        ureq::Error::Io(e) => format!("falha de rede ({})", e.kind()),
+        _ => "não foi possível abrir o endereço".into(),
+    })
+}
+
+/// Texto de um serviço público, com os cabeçalhos que ele pede. Chave recusada volta como
+/// `PermissionDenied`.
+pub fn texto_com(url: &str, cabecalhos: &[(&str, &str)]) -> io::Result<String> {
+    let mut p = CLIENTE.get(url);
+    for (n, v) in cabecalhos {
+        p = p.header(*n, *v);
+    }
+    match p.call() {
+        Ok(r) => r
+            .into_body()
+            .into_with_config()
+            .limit(LIMITE_TEXTO)
+            .read_to_string()
+            .map_err(erro_http),
+        Err(ureq::Error::StatusCode(401)) => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        Err(e) => Err(erro_http(e)),
+    }
+}
+
+fn pedir(fonte: &Fonte, faixa: Option<(u64, Option<u64>)>, crua: bool) -> io::Result<Response<Body>> {
+    let mut p = CLIENTE.get(&fonte.url);
+    if let Some(r) = &fonte.referer {
+        p = p.header("Referer", r);
+    }
+    if let Some(a) = &fonte.agente {
+        p = p.header("User-Agent", a);
+    }
+    if crua {
+        p = p.header("Accept-Encoding", "identity");
+    }
+    if let Some((de, ate)) = faixa {
+        let ate = ate.map_or(String::new(), |a| a.to_string());
+        p = p.header("Range", format!("bytes={de}-{ate}"));
+    }
+    p.call().map_err(erro_http)
+}
+
+pub fn texto(url: &str) -> io::Result<String> {
+    let bytes = pedir(&Fonte::nova(url), None, false)?
+        .into_body()
+        .into_with_config()
+        .limit(LIMITE_TEXTO)
+        .read_to_vec()
+        .map_err(erro_http)?;
+    Ok(String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect()))
+}
+
+/// Baixa o texto e guarda uma cópia cifrada; sem rede, devolve a última cópia.
+pub fn texto_guardado(url: &str) -> io::Result<String> {
+    match texto(url) {
+        Ok(t) => {
+            dados::guardar_copia(url, &t);
+            Ok(t)
+        }
+        Err(e) => dados::ler_copia(url).ok_or(e),
+    }
+}
+
+/// Resposta aberta: endereço final (depois dos redirecionamentos) e corpo.
+pub struct Aberta {
+    pub url: String,
+    pub tamanho: Option<u64>,
+    pub parcial: bool,
+    pub corpo: Box<dyn Read + Send>,
+}
+
+pub fn abrir(fonte: &Fonte, faixa: Option<(u64, Option<u64>)>) -> io::Result<Aberta> {
+    let r = pedir(fonte, faixa, true)?;
+    let cabecalho = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok());
+    let parcial = r.status().as_u16() == 206;
+    let tamanho = if parcial {
+        cabecalho("content-range")
+            .and_then(|c| c.rsplit('/').next())
+            .and_then(|t| t.parse().ok())
+    } else {
+        cabecalho("content-length").and_then(|t| t.parse().ok())
+    };
+    Ok(Aberta {
+        url: r.get_uri().to_string(),
+        tamanho,
+        parcial,
+        corpo: Box::new(r.into_body().into_with_config().limit(u64::MAX).reader()),
+    })
+}
+
+/// Arquivo remoto como `Read + Seek`, reaberto no mesmo byte se a conexão cair.
+/// Guarda os últimos blocos: os índices de MKV são lidos aos saltos, e sem isso
+/// cada salto custaria uma conexão nova.
+pub struct Arquivo {
+    fonte: Fonte,
+    corpo: Option<Box<dyn Read + Send>>,
+    /// Onde a conexão aberta está.
+    chegou: u64,
+    pos: u64,
+    tamanho: u64,
+    blocos: VecDeque<(u64, Vec<u8>)>,
+}
+
+const BLOCO: u64 = 64 * 1024;
+const BLOCOS: usize = 12;
+/// Até aqui, avançar lendo custa menos do que abrir outra conexão.
+const SALTO_CURTO: u64 = 512 * 1024;
+
+impl Arquivo {
+    pub fn novo(fonte: Fonte, tamanho: u64) -> Self {
+        Self {
+            fonte,
+            corpo: None,
+            chegou: 0,
+            pos: 0,
+            tamanho,
+            blocos: VecDeque::new(),
+        }
+    }
+
+    /// Já inteiro na memória, para os testes dos formatos.
+    #[cfg(test)]
+    pub fn da_memoria(dados: &[u8]) -> Self {
+        Self {
+            blocos: dados
+                .chunks(BLOCO as usize)
+                .zip(0..)
+                .map(|(b, i)| (i * BLOCO, b.to_vec()))
+                .collect(),
+            ..Self::novo(Fonte::nova("http://127.0.0.1:9/"), dados.len() as u64)
+        }
+    }
+
+    /// O mesmo arquivo por outra conexão, aberta só se for lida.
+    pub fn outro(&self) -> Self {
+        Self::novo(self.fonte.clone(), self.tamanho)
+    }
+
+    pub fn tamanho(&self) -> u64 {
+        self.tamanho
+    }
+
+    pub fn ler_exato(&mut self, pos: u64, quantos: usize) -> io::Result<Vec<u8>> {
+        if pos + quantos as u64 > self.tamanho {
+            return Err(falha("o vídeo está incompleto no servidor"));
+        }
+        self.pos = pos;
+        let mut v = vec![0; quantos];
+        self.read_exact(&mut v)?;
+        Ok(v)
+    }
+
+    fn baixar(&mut self, inicio: u64) -> io::Result<Vec<u8>> {
+        let quantos = BLOCO.min(self.tamanho - inicio) as usize;
+        // Aproveita a memória do bloco mais antigo.
+        let mut v = if self.blocos.len() >= BLOCOS {
+            self.blocos.pop_front().map(|b| b.1).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        v.clear();
+        v.resize(quantos, 0);
+        let mut lidos = 0;
+        let mut erro = None;
+        for espera in [0, 300, 1000, 3000] {
+            let alvo = inicio + lidos as u64;
+            if let Some(c) = &mut self.corpo {
+                let falta = alvo.wrapping_sub(self.chegou);
+                if alvo < self.chegou
+                    || falta > SALTO_CURTO
+                    || io::copy(&mut c.take(falta), &mut io::sink()).ok() != Some(falta)
+                {
+                    self.corpo = None;
+                }
+            }
+            if self.corpo.is_none() {
+                std::thread::sleep(Duration::from_millis(espera));
+                match abrir(&self.fonte, Some((alvo, None))) {
+                    Ok(a) if a.parcial || alvo == 0 => self.corpo = Some(a.corpo),
+                    Ok(_) => return Err(falha("o servidor não permite avançar neste vídeo")),
+                    Err(e) => {
+                        erro = Some(e);
+                        continue;
+                    }
+                }
+            }
+            self.chegou = alvo;
+            let c = self.corpo.as_mut().unwrap();
+            while lidos < quantos {
+                match c.read(&mut v[lidos..]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        lidos += n;
+                        self.chegou += n as u64;
+                    }
+                    Err(e) => {
+                        erro = Some(e);
+                        break;
+                    }
+                }
+            }
+            if lidos == quantos {
+                return Ok(v);
+            }
+            self.corpo = None;
+        }
+        Err(erro.unwrap_or_else(|| falha("a conexão caiu")))
+    }
+}
+
+impl Read for Arquivo {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.tamanho || buf.is_empty() {
+            return Ok(0);
+        }
+        let inicio = self.pos / BLOCO * BLOCO;
+        // O bloco em uso quase sempre é o último baixado.
+        let i = match self.blocos.iter().rposition(|b| b.0 == inicio) {
+            Some(i) => i,
+            None => {
+                let b = self.baixar(inicio)?;
+                self.blocos.push_back((inicio, b));
+                self.blocos.len() - 1
+            }
+        };
+        let resto = &self.blocos[i].1[(self.pos - inicio) as usize..];
+        let n = resto.len().min(buf.len());
+        buf[..n].copy_from_slice(&resto[..n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Arquivo {
+    fn seek(&mut self, para: SeekFrom) -> io::Result<u64> {
+        self.pos = match para {
+            SeekFrom::Start(p) => p,
+            SeekFrom::Current(d) => self.pos.saturating_add_signed(d),
+            SeekFrom::End(d) => self.tamanho.saturating_add_signed(d),
+        };
+        Ok(self.pos)
+    }
+}
+
+/// Junta um endereço relativo ao da playlist.
+pub fn juntar(base: &str, rel: &str) -> String {
+    if rel.contains("://") {
+        return rel.to_string();
+    }
+    let sem_consulta = base.split(['?', '#']).next().unwrap_or(base);
+    let inicio = sem_consulta.find("://").map_or(0, |i| i + 3);
+    let raiz = sem_consulta[inicio..]
+        .find('/')
+        .map_or(sem_consulta.len(), |i| inicio + i);
+    if let Some(r) = rel.strip_prefix("//") {
+        return format!("{}//{r}", &sem_consulta[..inicio.saturating_sub(2)]);
+    }
+    if rel.starts_with('/') {
+        return format!("{}{rel}", &sem_consulta[..raiz]);
+    }
+    if rel.starts_with('?') {
+        return format!("{sem_consulta}{rel}");
+    }
+    let pasta = sem_consulta.rfind('/').filter(|&i| i >= raiz).unwrap_or(raiz);
+    let mut partes: Vec<&str> = sem_consulta[raiz..pasta].split('/').filter(|p| !p.is_empty()).collect();
+    let (caminho, consulta) = rel.split_at(rel.find('?').unwrap_or(rel.len()));
+    for p in caminho.split('/') {
+        match p {
+            "." => {}
+            ".." => {
+                partes.pop();
+            }
+            _ => partes.push(p),
+        }
+    }
+    format!("{}/{}{consulta}", &sem_consulta[..raiz], partes.join("/"))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::juntar;
+
+    #[test]
+    fn enderecos_relativos() {
+        let b = "https://h.com/a/b/lista.m3u8?t=1/2";
+        assert_eq!(juntar(b, "s.ts?x=1"), "https://h.com/a/b/s.ts?x=1");
+        assert_eq!(juntar(b, "../s.ts"), "https://h.com/a/s.ts");
+        assert_eq!(juntar(b, "/s.ts"), "https://h.com/s.ts");
+        assert_eq!(juntar(b, "//o.com/s.ts"), "https://o.com/s.ts");
+        assert_eq!(juntar(b, "http://o.com/s"), "http://o.com/s");
+        assert_eq!(juntar("http://h.com", "s.ts"), "http://h.com/s.ts");
+    }
+}

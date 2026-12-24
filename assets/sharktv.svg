@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="mar" gradientUnits="userSpaceOnUse" x1="0" y1="8" x2="0" y2="248">
+      <stop offset="0" stop-color="#1486a6"/>
+      <stop offset="1" stop-color="#0a4765"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#mar)" d="M8 195 V59 A51 51 0 0 1 59 8 H197 A51 51 0 0 1 248 59 V195 Z"/>
+  <path fill="none" stroke="#f4f8fa" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" d="M90 30 L128 68 L166 30"/>
+  <path fill="#f4f8fa" d="M58 62 H198 A24 24 0 0 1 222 86 V200 H34 V86 A24 24 0 0 1 58 62 Z"/>
+  <path fill="#c3d6df" d="M184 62 H198 A24 24 0 0 1 222 86 V200 H198 V86 C198 74 194 66 184 62 Z"/>
+  <path fill="#0a4765" d="M64 78 H188 A14 14 0 0 1 202 92 V200 H50 V92 A14 14 0 0 1 64 78 Z"/>
+  <path fill="#f4f8fa" d="M80 196 C104 166 116 108 172 92 C160 122 162 162 176 196 Z"/>
+  <path fill="#c3d6df" d="M172 92 C160 122 162 162 176 196 H143 C134 158 142 120 172 92 Z"/>
+  <path fill="#4fc3dc" d="M8 184 C28 178 44 180 62 186 C84 193 104 190 126 184 C148 178 168 182 190 187 C212 191 230 186 248 182 V197 A51 51 0 0 1 197 248 H59 A51 51 0 0 1 8 197 Z"/>
+</svg>

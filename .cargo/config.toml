@@ -1,0 +1,7 @@
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = [
+    # Sem depender do VCRUNTIME140.dll, que nem todo Windows tem.
+    "-C", "target-feature=+crt-static",
+    # As DLLs importadas vêm só do System32, nunca da pasta do executável.
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+]
