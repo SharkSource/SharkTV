@@ -7,7 +7,8 @@
 use crate::dados;
 use crate::formato::normalizar;
 use crate::rede::{self, falha};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -17,11 +18,16 @@ use std::time::Duration;
 const ARQUIVO: &str = "https://datasets.imdbws.com/title.ratings.tsv.gz";
 /// As notas mudam pouco: uma vez por semana basta.
 const VALIDADE: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Recomendações e elenco mudam devagar.
+const VALIDADE_TMDB: Duration = Duration::from_secs(30 * 24 * 3600);
+const MAXIMO_ELENCO: usize = 24;
 /// Número do título, nota vezes 10 e votos.
 const REGISTRO: usize = 9;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Info {
+    /// Número no TMDB, da lista ou achado pelo nome.
+    pub codigo: Option<u32>,
     /// Código como `tt0111161`.
     pub imdb: Option<String>,
     /// Nota vezes 10 e votos.
@@ -32,6 +38,14 @@ pub struct Info {
     pub ano: String,
     /// Nota do TMDB vezes 10; 0 quando não há.
     pub nota_tmdb: u8,
+    /// Em minutos; 0 quando não se sabe.
+    pub duracao: u16,
+    /// Quem dirigiu o filme ou criou a série.
+    pub autoria: String,
+    pub elenco: Vec<Pessoa>,
+    /// Nome da coleção e as obras dela, por data.
+    pub colecao: Option<(String, Vec<Obra>)>,
+    pub recomendados: Vec<Obra>,
     /// Por que não há sinopse, para dizer na página.
     pub falta: Option<Falta>,
 }
@@ -41,6 +55,24 @@ pub enum Falta {
     ChaveRecusada,
     NaoAchou,
     SemResposta,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pessoa {
+    pub codigo: u32,
+    pub nome: String,
+    pub papel: String,
+    pub foto: Option<String>,
+}
+
+/// Filme ou série do TMDB, para procurar na lista.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Obra {
+    pub codigo: u32,
+    /// Em português e o original.
+    pub nomes: [String; 2],
+    pub ano: Option<i32>,
+    pub serie: bool,
 }
 
 /// O título como está na lista.
@@ -65,6 +97,7 @@ pub fn buscar(p: &Procurado, chave: &str, avisar: impl Fn(Info)) {
         codigo = *achado.as_ref().unwrap_or(&None);
         match achado.and_then(|c| c.map(|c| tmdb(c, p.serie, chave)).transpose()) {
             Ok(Some(r)) => {
+                info.codigo = codigo;
                 info.sinopse = Some(r.overview).filter(|s| !s.trim().is_empty());
                 info.falta = info.sinopse.is_none().then_some(Falta::NaoAchou);
                 info.imdb = r.external_ids.imdb_id.filter(|i| eh_codigo(i));
@@ -72,6 +105,12 @@ pub fn buscar(p: &Procurado, chave: &str, avisar: impl Fn(Info)) {
                 let data = if p.serie { r.first_air_date } else { r.release_date };
                 info.ano = data.get(..4).unwrap_or_default().into();
                 info.nota_tmdb = (r.vote_average * 10.0).round() as u8;
+                info.duracao = r.runtime;
+                info.autoria = r.autoria.join(", ");
+                info.elenco = r.elenco.into_iter().map(Ator::pessoa).collect();
+                info.recomendados = r.recomendados.into_iter().map(|c| c.obra(p.serie)).collect();
+                // Sem a coleção, o resto da página ainda vale.
+                info.colecao = r.belongs_to_collection.and_then(|c| colecao(c.id, chave).ok());
             }
             Ok(None) => info.falta = Some(Falta::NaoAchou),
             Err(e) => {
@@ -91,20 +130,133 @@ pub fn buscar(p: &Procurado, chave: &str, avisar: impl Fn(Info)) {
     avisar(info);
 }
 
+/// Filmes e séries em que a pessoa atuou ou que dirigiu, dos mais para os menos conhecidos.
+pub fn obras_de(pessoa: u32, chave: &str) -> io::Result<Vec<Obra>> {
+    let r: Carreira = consultar(
+        &format!("person/{pessoa}/combined_credits?language=pt-BR"),
+        chave.trim(),
+    )?;
+    let mut v = r.cast;
+    v.extend(r.crew.into_iter().filter(|c| c.job == "Director"));
+    v.sort_by_key(|c| std::cmp::Reverse(c.vote_count));
+    Ok(v.into_iter()
+        .map(|c| {
+            let serie = c.media_type == "tv";
+            c.obra(serie)
+        })
+        .collect())
+}
+
+fn colecao(codigo: u32, chave: &str) -> io::Result<(String, Vec<Obra>)> {
+    let mut r: Colecao = consultar(&format!("collection/{codigo}?language=pt-BR"), chave)?;
+    // As que ainda não têm data vão para o fim.
+    r.parts.sort_by(|a, b| {
+        (a.release_date.is_empty(), &a.release_date).cmp(&(b.release_date.is_empty(), &b.release_date))
+    });
+    // "Superman: Coleção" é como o TMDB escreve.
+    let nome = match r.name.strip_suffix(": Coleção").or(r.name.strip_suffix(" - Coleção")) {
+        Some(n) => format!("Coleção {n}"),
+        None => r.name,
+    };
+    Ok((nome, r.parts.into_iter().map(|c| c.obra(false)).collect()))
+}
+
+/// Resposta do TMDB só com o que o app usa, guardada por um tempo; sem rede, vale a antiga.
+fn consultar<T: Default + Serialize + DeserializeOwned>(caminho: &str, chave: &str) -> io::Result<T> {
+    let guardado = format!("tmdb:{caminho}");
+    let ler = |t: String| serde_json::from_str(&t).map_err(falha);
+    if let Some(t) = dados::ler_copia_nova(&guardado, VALIDADE_TMDB) {
+        return ler(t);
+    }
+    match pedir(caminho, chave) {
+        Ok(t) => {
+            let r: T = ler(t)?;
+            dados::guardar_copia(&guardado, &serde_json::to_string(&r)?);
+            Ok(r)
+        }
+        Err(e) => dados::ler_copia(&guardado).ok_or(e).and_then(ler),
+    }
+}
+
+/// O TMDB manda `null` onde falta a informação.
+fn ou_vazio<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+
 fn eh_codigo(t: &str) -> bool {
     t.strip_prefix("tt")
         .is_some_and(|n| n.len() >= 7 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// O que fica guardado de cada título.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Tmdb {
     overview: String,
     external_ids: Codigos,
-    genres: Vec<Genero>,
+    genres: Vec<Nome>,
     release_date: String,
     first_air_date: String,
     vote_average: f32,
+    runtime: u16,
+    belongs_to_collection: Option<DaColecao>,
+    autoria: Vec<String>,
+    elenco: Vec<Ator>,
+    recomendados: Vec<Candidato>,
+}
+
+/// A resposta do TMDB para um título.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Completo {
+    #[serde(deserialize_with = "ou_vazio")]
+    overview: String,
+    #[serde(deserialize_with = "ou_vazio")]
+    external_ids: Codigos,
+    #[serde(deserialize_with = "ou_vazio")]
+    genres: Vec<Nome>,
+    #[serde(deserialize_with = "ou_vazio")]
+    release_date: String,
+    #[serde(deserialize_with = "ou_vazio")]
+    first_air_date: String,
+    #[serde(deserialize_with = "ou_vazio")]
+    vote_average: f32,
+    #[serde(deserialize_with = "ou_vazio")]
+    runtime: u16,
+    belongs_to_collection: Option<DaColecao>,
+    #[serde(deserialize_with = "ou_vazio")]
+    created_by: Vec<Nome>,
+    /// Nas séries, `aggregate_credits`: o elenco de todas as temporadas.
+    #[serde(alias = "aggregate_credits", deserialize_with = "ou_vazio")]
+    credits: Creditos,
+    #[serde(deserialize_with = "ou_vazio")]
+    recommendations: Busca,
+}
+
+impl From<Completo> for Tmdb {
+    fn from(mut c: Completo) -> Self {
+        c.credits.cast.truncate(MAXIMO_ELENCO);
+        let mut autoria: Vec<String> = if c.created_by.is_empty() {
+            let direcao = c.credits.crew.into_iter().filter(|p| p.job == "Director");
+            direcao.map(|p| p.name).collect()
+        } else {
+            c.created_by.into_iter().map(|p| p.name).collect()
+        };
+        autoria.truncate(2);
+        Self {
+            overview: c.overview,
+            external_ids: c.external_ids,
+            genres: c.genres,
+            release_date: c.release_date,
+            first_air_date: c.first_air_date,
+            vote_average: c.vote_average,
+            runtime: c.runtime,
+            belongs_to_collection: c.belongs_to_collection,
+            autoria,
+            elenco: c.credits.cast,
+            recomendados: c.recommendations.results,
+        }
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -115,8 +267,88 @@ struct Codigos {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Genero {
+struct Nome {
+    #[serde(deserialize_with = "ou_vazio")]
     name: String,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct DaColecao {
+    id: u32,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Colecao {
+    #[serde(deserialize_with = "ou_vazio")]
+    name: String,
+    #[serde(deserialize_with = "ou_vazio")]
+    parts: Vec<Candidato>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Carreira {
+    #[serde(deserialize_with = "ou_vazio")]
+    cast: Vec<Candidato>,
+    #[serde(deserialize_with = "ou_vazio")]
+    crew: Vec<Candidato>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Creditos {
+    cast: Vec<Ator>,
+    crew: Vec<Equipe>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Equipe {
+    #[serde(deserialize_with = "ou_vazio")]
+    name: String,
+    #[serde(deserialize_with = "ou_vazio")]
+    job: String,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Ator {
+    id: u32,
+    #[serde(deserialize_with = "ou_vazio")]
+    name: String,
+    #[serde(deserialize_with = "ou_vazio")]
+    character: String,
+    profile_path: Option<String>,
+    /// Nas séries, o personagem vem aqui.
+    roles: Vec<Papel>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Papel {
+    #[serde(deserialize_with = "ou_vazio")]
+    character: String,
+}
+
+impl Ator {
+    fn pessoa(self) -> Pessoa {
+        let papel = Some(self.character)
+            .filter(|c| !c.is_empty())
+            .or_else(|| self.roles.into_iter().map(|r| r.character).find(|c| !c.is_empty()))
+            .unwrap_or_default();
+        Pessoa {
+            codigo: self.id,
+            nome: self.name,
+            // "Voz" é o que o TMDB acrescenta nas animações.
+            papel: papel.replace("(voice)", "(voz)"),
+            foto: self
+                .profile_path
+                .filter(|f| f.starts_with('/') && !f.contains(".."))
+                .map(|f| format!("https://image.tmdb.org/t/p/w185{f}")),
+        }
+    }
 }
 
 fn pedir(caminho: &str, chave: &str) -> io::Result<String> {
@@ -130,24 +362,38 @@ fn pedir(caminho: &str, chave: &str) -> io::Result<String> {
 }
 
 fn tmdb(codigo: u32, serie: bool, chave: &str) -> io::Result<Tmdb> {
-    let tipo = if serie { "tv" } else { "movie" };
-    let guardado = format!("tmdb2:{tipo}:{codigo}");
-    if let Some(t) = dados::ler_copia(&guardado) {
-        return serde_json::from_str(&t).map_err(falha);
+    let (tipo, creditos) = if serie {
+        ("tv", "aggregate_credits")
+    } else {
+        ("movie", "credits")
+    };
+    let guardado = format!("tmdb3:{tipo}:{codigo}");
+    let ler = |t: String| serde_json::from_str::<Tmdb>(&t).map_err(falha);
+    if let Some(t) = dados::ler_copia_nova(&guardado, VALIDADE_TMDB) {
+        return ler(t);
     }
-    let em = |lingua: &str| -> io::Result<Tmdb> {
+    let em = |lingua: &str, junto: &str| -> io::Result<Completo> {
         let t = pedir(
-            &format!("{tipo}/{codigo}?language={lingua}&append_to_response=external_ids"),
+            &format!("{tipo}/{codigo}?language={lingua}&append_to_response={junto}"),
             chave,
         )?;
         serde_json::from_str(&t).map_err(falha)
     };
-    let mut r = em("pt-BR")?;
-    if r.overview.trim().is_empty() {
-        r.overview = em("en-US")?.overview;
+    let novo = || -> io::Result<Tmdb> {
+        let mut r = em("pt-BR", &format!("external_ids,{creditos},recommendations"))?;
+        if r.overview.trim().is_empty() {
+            r.overview = em("en-US", "external_ids")?.overview;
+        }
+        Ok(r.into())
+    };
+    match novo() {
+        Ok(r) => {
+            dados::guardar_copia(&guardado, &serde_json::to_string(&r)?);
+            Ok(r)
+        }
+        // Sem rede, vale a antiga.
+        Err(e) => dados::ler_copia(&guardado).ok_or(e).and_then(ler),
     }
-    dados::guardar_copia(&guardado, &serde_json::to_string(&r)?);
-    Ok(r)
 }
 
 #[derive(Default, Deserialize)]
@@ -157,20 +403,45 @@ struct Busca {
 }
 
 /// Filmes trazem `title`; séries, `name`.
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Candidato {
     id: u32,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
     title: String,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
     name: String,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
     original_title: String,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
     original_name: String,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
     release_date: String,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
     first_air_date: String,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
+    media_type: String,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
+    job: String,
     vote_count: u32,
 }
 
 impl Candidato {
+    fn obra(self, serie: bool) -> Obra {
+        let ano = self.ano();
+        let nomes = if serie {
+            [self.name, self.original_name]
+        } else {
+            [self.title, self.original_title]
+        };
+        Obra {
+            codigo: self.id,
+            nomes,
+            ano,
+            serie,
+        }
+    }
+
     /// Nome igual em português ou no original.
     fn se_chama(&self, nome: &str) -> bool {
         let nome = normalizar(nome);
@@ -243,7 +514,7 @@ fn escolher(achados: &[Candidato], nomes: &[&str], ano: &str) -> Option<u32> {
 }
 
 /// Algumas listas põem o número do TMDB no fim: "Irmãos [542491]". E o idioma: "Irmãos Legendado".
-fn separar_numero(nome: &str) -> (&str, Option<u32>) {
+pub(crate) fn separar_numero(nome: &str) -> (&str, Option<u32>) {
     let (nome, numero) = match nome.strip_suffix(']').and_then(|r| r.rsplit_once('[')) {
         Some((antes, n)) if !antes.trim().is_empty() && n.parse::<u32>().is_ok() => (antes.trim(), n.parse().ok()),
         _ => (nome, None),
@@ -256,7 +527,7 @@ fn separar_numero(nome: &str) -> (&str, Option<u32>) {
 }
 
 /// Tira os anos do fim: "Logan Lucky (2017) (2017)" vira "Logan Lucky" e "2017".
-fn separar_ano(nome: &str) -> (&str, &str) {
+pub(crate) fn separar_ano(nome: &str) -> (&str, &str) {
     let (mut resto, mut ano) = (nome.trim(), "");
     while let Some((antes, a)) = resto.strip_suffix(')').and_then(|r| r.rsplit_once('('))
         && a.len() == 4
@@ -443,5 +714,32 @@ mod testes {
         assert_eq!(separar_numero("Hustlers Legendado"), ("Hustlers", None));
         assert_eq!(separar_numero("[REC]"), ("[REC]", None));
         assert_eq!(separar_numero("Filme [HD]"), ("Filme [HD]", None));
+    }
+
+    #[test]
+    fn le_a_resposta_do_tmdb() {
+        let t = r#"{"overview":"x","runtime":118,"release_date":null,"created_by":null,
+            "belongs_to_collection":{"id":7,"name":"C","poster_path":null},
+            "credits":{"cast":[{"id":1,"name":"Ana","character":"Bia (voice)","profile_path":"/a.jpg"},
+                {"id":2,"name":"Edu","character":null,"profile_path":null}],
+                "crew":[{"name":"Rui","job":"Director"},{"name":"Eva","job":"Editor"}]},
+            "recommendations":{"results":[{"id":9,"title":"T","original_title":"O","release_date":"1999-01-02"}]}}"#;
+        let r = Tmdb::from(serde_json::from_str::<Completo>(t).unwrap());
+        // O que é guardado volta igual.
+        let r: Tmdb = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!((r.runtime, r.autoria.as_slice()), (118, ["Rui".to_string()].as_slice()));
+        assert_eq!(r.belongs_to_collection.unwrap().id, 7);
+        let p: Vec<Pessoa> = r.elenco.into_iter().map(Ator::pessoa).collect();
+        assert_eq!(p[0].papel, "Bia (voz)");
+        assert_eq!(p[0].foto.as_deref(), Some("https://image.tmdb.org/t/p/w185/a.jpg"));
+        assert_eq!((p[1].papel.as_str(), &p[1].foto), ("", &None));
+        let o = r.recomendados.into_iter().next().unwrap().obra(false);
+        assert_eq!((o.codigo, o.nomes, o.ano), (9, ["T".into(), "O".into()], Some(1999)));
+
+        let t = r#"{"created_by":[{"name":"Lia"}],"aggregate_credits":{"cast":[{"id":1,"name":"Ana",
+            "roles":[{"character":""},{"character":"Bia"}]}]}}"#;
+        let r = Tmdb::from(serde_json::from_str::<Completo>(t).unwrap());
+        assert_eq!(r.autoria, ["Lia"]);
+        assert_eq!(r.elenco.into_iter().next().unwrap().pessoa().papel, "Bia");
     }
 }

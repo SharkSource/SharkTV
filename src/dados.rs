@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::time::Duration;
 use std::{env, fs, io};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
@@ -267,6 +268,12 @@ pub fn guardar_copia(url: &str, texto: &str) {
 
 pub fn ler_copia(url: &str) -> Option<String> {
     String::from_utf8(ler(&copia(url))?).ok()
+}
+
+/// A cópia, se foi guardada há menos de `validade`.
+pub fn ler_copia_nova(url: &str, validade: Duration) -> Option<String> {
+    let quando = fs::metadata(copia(url)).ok()?.modified().ok()?;
+    ler_copia(url).filter(|_| quando.elapsed().is_ok_and(|e| e < validade))
 }
 
 /// Apaga cópias de listas que não são mais usadas.

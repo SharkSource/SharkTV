@@ -567,6 +567,19 @@ fn xtream(c: Conta, link: &str, adulto: bool, leitor: &Leitor, enviar: &(impl Fn
 }
 
 impl Titulo {
+    #[cfg(test)]
+    pub fn de_teste(nome: &str, tipo: TipoTitulo) -> Self {
+        Self {
+            nome: nome.into(),
+            ano: "".into(),
+            tipo,
+            capa: None,
+            marcas: 0,
+            origem: Origem::Direto(Vec::new()),
+            outra: None,
+        }
+    }
+
     /// Identifica o título entre listas e entre aberturas do app.
     pub fn chave(&self) -> (bool, &str) {
         (self.tipo.eh_serie(), &self.nome)

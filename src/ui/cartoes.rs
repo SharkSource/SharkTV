@@ -9,6 +9,7 @@ use nucleo::formato::acervo::{Fichas, TipoTitulo};
 use nucleo::formato::catalogo::Radio;
 use nucleo::formato::guia::Guia;
 use nucleo::imagens::{self, Pedido, Situacao};
+use nucleo::notas::Pessoa;
 use std::path::PathBuf;
 use windows_reactor::*;
 
@@ -16,6 +17,9 @@ use windows_reactor::*;
 const LARGURA_CAPA: f64 = 150.0;
 const LARGURA_CANAL: f64 = 172.0;
 pub const ALTURA_CANAL: f64 = 172.0;
+const LARGURA_PESSOA: f64 = 124.0;
+const FOTO_PESSOA: f64 = 96.0;
+pub const ALTURA_PESSOA: f64 = FOTO_PESSOA + 64.0;
 /// Nome em até duas linhas e o detalhe, embaixo do pôster.
 const TEXTO_CAPA: f64 = 64.0;
 
@@ -36,6 +40,10 @@ pub fn colunas_capa(util: f64) -> (usize, f64) {
 
 pub fn colunas_canal(util: f64) -> usize {
     colunas(util, LARGURA_CANAL).0
+}
+
+pub fn colunas_pessoa(util: f64) -> usize {
+    colunas(util, LARGURA_PESSOA).0
 }
 
 /// O que uma capa mostra.
@@ -292,6 +300,33 @@ pub fn capa(c: &Capa, dados: &Dados, fichas: &Fichas, cores: &Cores, e: &Enviar)
             },
         ))
         .into()
+}
+
+/// Foto redonda, nome e personagem.
+pub fn pessoa(p: &Pessoa, cores: &Cores, e: &Enviar) -> View {
+    let nome = if p.papel.is_empty() {
+        p.nome.clone()
+    } else {
+        format!("{}, como {}", p.nome, p.papel)
+    };
+    let no_meio = |t: &str, tamanho: f64| linha(t, tamanho).horizontal_alignment(HorizontalAlignment::Center);
+    superficie(
+        &nome,
+        ao(e, Acao::Pessoa(p.clone())),
+        StackPanel::new().margin(Thickness::new(4.0, 8.0, 4.0, 0.0)).children((
+            Border::new()
+                .background(ThemeBrush::CardBackground)
+                .width(FOTO_PESSOA)
+                .height(FOTO_PESSOA)
+                .corner_radius(FOTO_PESSOA / 2.0)
+                .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .content(Grid::new().keyed_children([foto(&p.foto, &p.nome, 24.0, Stretch::UniformToFill, false)])),
+            no_meio(&p.nome, CORPO),
+            no_meio(&p.papel, LEGENDA).foreground(cores.fraco),
+        )),
+    )
+    .tooltip(nome)
 }
 
 /// O pôster e o que vai por cima dele. As iniciais ficam atrás, para quando a imagem não vem.

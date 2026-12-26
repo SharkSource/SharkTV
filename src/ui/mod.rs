@@ -20,7 +20,8 @@ use nucleo::formato::catalogo::{CATEGORIAS, Radio};
 use nucleo::formato::guia::Guia;
 use nucleo::formato::{Canal, normalizar};
 use nucleo::jogos::{self, Jogo};
-use nucleo::notas::{self, Info, Procurado};
+use nucleo::notas::{self, Info, Obra, Pessoa, Procurado};
+use nucleo::relacionados::{self, Alvo};
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -45,6 +46,9 @@ const CONSULTA_FALHOU: Duration = Duration::from_secs(15 * 60);
 /// Placares velhos demais para a página de Eventos.
 const PLACAR: Duration = Duration::from_secs(100);
 const MAXIMO_ACHADOS: usize = 60;
+const MAXIMO_PARECIDOS: usize = 28;
+/// Páginas de título e de pessoa que o botão de voltar refaz.
+const MAXIMO_PASSOS: usize = 30;
 
 pub fn abrir() -> windows_core::Result<()> {
     App::run_component::<Janela>(())
@@ -130,6 +134,8 @@ pub enum Acao {
     Ir(Pagina),
     Voltar,
     Abrir(TipoTitulo, String),
+    /// Os títulos da lista com esta pessoa.
+    Pessoa(Pessoa),
     /// Abre e já toca de onde parou.
     Continuar(TipoTitulo, String),
     Esquecer(TipoTitulo, String),
@@ -197,6 +203,8 @@ pub enum Message {
     Conteudo(u32, std::result::Result<Arc<Conteudo>, String>),
     Arquivo(Option<PathBuf>),
     Info(u32, Info),
+    /// Obras da pessoa, ou nada quando o TMDB não respondeu.
+    Obras(u32, Option<Vec<Obra>>),
     Placares(Vec<Jogo>),
     /// Cópia guardada em arquivo, ou o motivo de não ter sido.
     Exportou(std::result::Result<String, String>),
@@ -257,6 +265,35 @@ pub struct Detalhe {
     /// Toca assim que os vídeos chegarem.
     retomar: bool,
     info: Info,
+    /// O TMDB já respondeu, ou não há chave para perguntar.
+    respondido: bool,
+    /// Da lista do usuário.
+    colecao: Vec<Capa>,
+    parecidos: Vec<Capa>,
+}
+
+/// Página aberta de uma pessoa do elenco.
+pub struct Artista {
+    id: u32,
+    pessoa: Pessoa,
+    obras: Option<Option<Vec<Obra>>>,
+    /// Os títulos dela que estão na lista.
+    capas: Vec<Capa>,
+}
+
+/// Página deixada para trás, para o botão de voltar.
+enum Passo {
+    Titulo(Box<Detalhe>),
+    Artista(Artista),
+}
+
+/// O título de número `id`, à vista ou deixado para trás.
+fn achar_detalhe<'a>(atual: &'a mut Option<Detalhe>, passos: &'a mut [Passo], id: u32) -> Option<&'a mut Detalhe> {
+    let antes = passos.iter_mut().filter_map(|p| match p {
+        Passo::Titulo(d) => Some(&mut **d),
+        Passo::Artista(_) => None,
+    });
+    atual.iter_mut().chain(antes).find(|d| d.id == id)
 }
 
 impl Detalhe {
@@ -342,6 +379,9 @@ pub struct Janela {
     /// Para onde a busca volta quando é apagada.
     antes: Pagina,
     detalhe: Option<Detalhe>,
+    /// Só um dos dois fica aberto.
+    artista: Option<Artista>,
+    passos: Vec<Passo>,
     busca: String,
     achados: Achados,
     viradas: HashMap<String, usize>,
@@ -410,6 +450,8 @@ impl Component for Janela {
             pagina: Pagina::Inicio,
             antes: Pagina::Inicio,
             detalhe: None,
+            artista: None,
+            passos: Vec::new(),
             busca: String::new(),
             achados: Achados::default(),
             viradas: HashMap::new(),
@@ -510,7 +552,7 @@ impl Component for Janela {
                 self.procurar_versao(false, context);
             }
             Message::Conteudo(id, c) => {
-                if let Some(d) = self.detalhe.as_mut().filter(|d| d.id == id) {
+                if let Some(d) = achar_detalhe(&mut self.detalhe, &mut self.passos, id) {
                     d.conteudo = Some(c);
                     let parou = self.dados.progresso(d.capa.tipo, &d.capa.nome);
                     let versoes = d.versoes();
@@ -537,8 +579,28 @@ impl Component for Janela {
                 }
             }
             Message::Info(id, i) => {
-                if let Some(d) = self.detalhe.as_mut().filter(|d| d.id == id) {
+                if let Some(d) = achar_detalhe(&mut self.detalhe, &mut self.passos, id) {
+                    // A segunda resposta só acrescenta a nota do IMDb.
+                    let muda = !d.respondido || d.info.recomendados != i.recomendados;
                     d.info = i;
+                    d.respondido = true;
+                    if muda {
+                        self.relacionar(id);
+                    }
+                }
+            }
+            Message::Obras(id, o) => {
+                let antes = self.passos.iter_mut().filter_map(|p| match p {
+                    Passo::Artista(a) => Some(a),
+                    Passo::Titulo(_) => None,
+                });
+                if let Some(a) = self.artista.iter_mut().chain(antes).find(|a| a.id == id) {
+                    let achados = relacionados::casar(&self.titulos, &self.fichas, o.as_deref().unwrap_or(&[]));
+                    a.capas = achados
+                        .iter()
+                        .map(|&i| paginas::capa_de(&self.titulos[i as usize]))
+                        .collect();
+                    a.obras = Some(o);
                 }
             }
             Message::Placares(v) => {
@@ -649,7 +711,10 @@ impl Component for Janela {
 
 impl Janela {
     fn pode_voltar(&self) -> bool {
-        self.detalhe.is_some() || self.pagina == Pagina::Busca || self.pagina.volta_ao_inicio()
+        self.detalhe.is_some()
+            || self.artista.is_some()
+            || self.pagina == Pagina::Busca
+            || self.pagina.volta_ao_inicio()
     }
 
     fn barra_de_titulo(&self, com_video: bool, e: &Enviar) -> TitleBar {
@@ -712,9 +777,10 @@ impl Janela {
         if !topo.is_empty() {
             partes.push(keyed("topo", StackPanel::new().keyed_children(topo)));
         }
-        let (chave, corpo) = match &self.detalhe {
-            Some(d) => (format!("t{}", d.id), self.pagina_do_titulo(d, e)),
-            None => (format!("{:?}", self.pagina), self.corpo(e)),
+        let (chave, corpo) = match (&self.detalhe, &self.artista) {
+            (Some(d), _) => (format!("t{}", d.id), self.pagina_do_titulo(d, e)),
+            (None, Some(a)) => (format!("p{}", a.id), self.pagina_do_artista(a, e)),
+            (None, None) => (format!("{:?}", self.pagina), self.corpo(e)),
         };
         partes.push(keyed(
             "pagina",
@@ -805,7 +871,7 @@ impl Janela {
     fn agir(&mut self, a: Acao, context: &ComponentContext<Self>) {
         match a {
             Acao::Ir(p) => {
-                self.detalhe = None;
+                self.fechar_titulos();
                 self.busca.clear();
                 if p != self.antes {
                     (self.secao, self.periodo, self.nota) = (Secao::Todas, 0, 0);
@@ -826,15 +892,35 @@ impl Janela {
                     self.fechar_player();
                     return;
                 }
-                let tinha_detalhe = self.detalhe.take().is_some();
-                if !tinha_detalhe && self.pagina == Pagina::Busca {
+                let tinha_pagina = self.detalhe.take().is_some() | self.artista.take().is_some();
+                match self.passos.pop() {
+                    Some(Passo::Titulo(d)) => self.detalhe = Some(*d),
+                    Some(Passo::Artista(a)) => self.artista = Some(a),
+                    None => {}
+                }
+                if tinha_pagina {
+                    return;
+                }
+                if self.pagina == Pagina::Busca {
                     self.busca.clear();
                     self.pagina = self.antes;
-                } else if !tinha_detalhe && self.pagina.volta_ao_inicio() {
+                } else if self.pagina.volta_ao_inicio() {
                     self.pagina = Pagina::Inicio;
                 }
             }
             Acao::Abrir(tipo, nome) => self.abrir_titulo(tipo, nome, context),
+            Acao::Pessoa(p) => {
+                self.deixar_para_tras();
+                self.pedidos += 1;
+                let (id, codigo, chave) = (self.pedidos, p.codigo, self.dados.chave_tmdb.clone());
+                context.spawn_background(move |_| Message::Obras(id, notas::obras_de(codigo, &chave).ok()));
+                self.artista = Some(Artista {
+                    id,
+                    pessoa: p,
+                    obras: None,
+                    capas: Vec::new(),
+                });
+            }
             Acao::Continuar(tipo, nome) => {
                 self.abrir_titulo(tipo, nome, context);
                 if let Some(d) = &mut self.detalhe {
@@ -1308,7 +1394,7 @@ impl Janela {
             self.antes = self.pagina;
             self.pagina = Pagina::Busca;
         }
-        self.detalhe = None;
+        self.fechar_titulos();
         self.viradas.retain(|k, _| !k.starts_with("achados"));
         // Quem começa com o texto vem antes de quem só o contém.
         fn achar<'a>(q: &str, nomes: impl Iterator<Item = &'a str>) -> Vec<u32> {
@@ -1370,6 +1456,9 @@ impl Janela {
             temporada: 1,
             retomar: false,
             info: Info::default(),
+            respondido: self.dados.chave_tmdb.is_empty(),
+            colecao: Vec::new(),
+            parecidos: Vec::new(),
         };
         let procurado = Procurado {
             codigo: self.fichas.codigo(tipo, &d.capa.nome),
@@ -1399,7 +1488,86 @@ impl Janela {
                 }));
             }
         }
+        self.deixar_para_tras();
         self.detalhe = Some(d);
+        self.relacionar(id);
+    }
+
+    fn fechar_titulos(&mut self) {
+        self.detalhe = None;
+        self.artista = None;
+        self.passos.clear();
+    }
+
+    /// Guarda a página aberta para o botão de voltar.
+    fn deixar_para_tras(&mut self) {
+        let passo = match (self.detalhe.take(), self.artista.take()) {
+            (Some(mut d), _) => {
+                d.retomar = false;
+                Passo::Titulo(Box::new(d))
+            }
+            (None, Some(a)) => Passo::Artista(a),
+            (None, None) => return,
+        };
+        if self.passos.len() == MAXIMO_PASSOS {
+            self.passos.remove(0);
+        }
+        self.passos.push(passo);
+        self.viradas
+            .retain(|k, _| !["colecao", "elenco", "parecidos"].contains(&k.as_str()));
+    }
+
+    /// Procura na lista os títulos da mesma coleção e os parecidos: primeiro os recomendados pelo
+    /// TMDB e, se forem poucos, os dos mesmos gêneros.
+    fn relacionar(&mut self, id: u32) {
+        let Some(d) = achar_detalhe(&mut self.detalhe, &mut self.passos, id).filter(|d| d.respondido) else {
+            return;
+        };
+        let (tipo, nome) = (d.capa.tipo, d.capa.nome.as_str());
+        let Some(este) = self.titulos.iter().position(|t| t.chave() == (tipo.eh_serie(), nome)) else {
+            return;
+        };
+        let mut fora = vec![este as u32];
+        // Outra versão deste título não é outro título.
+        let codigo = self.fichas.codigo(tipo, nome).or(d.info.codigo);
+        let outro = |i: &u32| {
+            let t = &self.titulos[*i as usize];
+            codigo.is_none() || self.fichas.codigo(t.tipo, &t.nome) != codigo
+        };
+        let mut separar = |mut v: Vec<u32>| {
+            v.retain(|i| !fora.contains(i) && outro(i));
+            fora.extend(&v);
+            v
+        };
+        let da_colecao = d.info.colecao.as_ref().map_or(&[][..], |c| &c.1);
+        let colecao = separar(relacionados::casar(&self.titulos, &self.fichas, da_colecao));
+        let mut parecidos = separar(relacionados::casar(&self.titulos, &self.fichas, &d.info.recomendados));
+        parecidos.truncate(MAXIMO_PARECIDOS);
+        if parecidos.len() < MAXIMO_PARECIDOS / 2 {
+            let nota = self.detalhes.de(tipo, nome).nota;
+            let alvo = Alvo {
+                titulo: &self.titulos[este],
+                generos: &self
+                    .fichas
+                    .generos(tipo, nome)
+                    .unwrap_or_else(|| d.info.generos.clone()),
+                nota: if nota > 0 { nota } else { d.info.nota_tmdb },
+            };
+            parecidos.extend(relacionados::por_genero(
+                &self.titulos,
+                &self.fichas,
+                &self.detalhes,
+                &alvo,
+                &fora,
+                MAXIMO_PARECIDOS - parecidos.len(),
+            ));
+        }
+        if parecidos.is_empty() {
+            parecidos = relacionados::por_nome(&self.titulos, &self.fichas, &self.titulos[este], MAXIMO_PARECIDOS);
+        }
+        let capas = |v: Vec<u32>| v.iter().map(|&i| paginas::capa_de(&self.titulos[i as usize])).collect();
+        d.colecao = capas(colecao);
+        d.parecidos = capas(parecidos);
     }
 }
 

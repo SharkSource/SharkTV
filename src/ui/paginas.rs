@@ -2,7 +2,7 @@
 
 use super::cartoes::{self, ALTURA_CANAL, Capa, Fileira, nome_tipo};
 use super::tema::*;
-use super::{Acao, Detalhe, Enviar, Janela, Message, NOTAS, ORDENS, Pagina, Secao, ao, periodos};
+use super::{Acao, Artista, Detalhe, Enviar, Janela, Message, NOTAS, ORDENS, Pagina, Secao, ao, periodos};
 use crate::sistema;
 use nucleo::biblioteca::{Conteudo, Titulo};
 use nucleo::dados::{Favorito, Grupo};
@@ -178,6 +178,16 @@ fn votos(n: u32) -> String {
         10_000.. => format!("{} mil", n / 1000),
         1000.. => format!("{:.1} mil", f64::from(n) / 1e3).replace('.', ","),
         _ => n.to_string(),
+    }
+}
+
+/// `1h 58min`; vazio quando não se sabe.
+fn em_horas(minutos: u16) -> String {
+    match (minutos / 60, minutos % 60) {
+        (0, 0) => String::new(),
+        (0, m) => format!("{m}min"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}min"),
     }
 }
 
@@ -899,6 +909,7 @@ impl Janela {
         let linha_info = [
             nome_tipo(d.capa.tipo).to_string(),
             ano,
+            em_horas(d.info.duracao),
             self.fichas
                 .generos(d.capa.tipo, &d.capa.nome)
                 .unwrap_or_else(|| d.info.generos.clone()),
@@ -907,6 +918,11 @@ impl Janela {
                 .classificacao()
                 .map(|c| format!("Classificação: {c}"))
                 .unwrap_or_default(),
+            match (d.info.autoria.as_str(), d.capa.tipo.eh_serie()) {
+                ("", _) => String::new(),
+                (nomes, false) => format!("Direção: {nomes}"),
+                (nomes, true) => format!("Criação: {nomes}"),
+            },
         ]
         .into_iter()
         .filter(|t| !t.is_empty())
@@ -1093,7 +1109,49 @@ impl Janela {
                 }
             }
         }
+        if !d.colecao.is_empty() {
+            let nome = d.info.colecao.as_ref().map_or("Da mesma coleção", |c| &c.0);
+            v.push(self.fileira_de_capas("colecao", nome, None, &d.colecao, e));
+        }
+        let elenco = &d.info.elenco;
+        if !elenco.is_empty() {
+            v.push(
+                Fileira {
+                    chave: "elenco",
+                    titulo: "Elenco",
+                    ver_tudo: None,
+                    total: elenco.len(),
+                    por_vez: cartoes::colunas_pessoa(self.util()),
+                    inicio: self.viradas.get("elenco").copied().unwrap_or(0),
+                    altura: cartoes::ALTURA_PESSOA,
+                }
+                .montar(e, |i| cartoes::pessoa(&elenco[i], &c, e)),
+            );
+        }
+        if !d.parecidos.is_empty() {
+            v.push(self.fileira_de_capas("parecidos", "Parecidos na sua lista", None, &d.parecidos, e));
+        }
         rolagem(StackPanel::new().spacing(24.0).margin(margem()).keyed_children(v)).into()
+    }
+
+    /// Os títulos da lista em que a pessoa atuou ou que dirigiu.
+    pub(super) fn pagina_do_artista(&self, a: &Artista, e: &Enviar) -> View {
+        let c = cores(self.esquema);
+        let corpo = match &a.obras {
+            None => carregando(),
+            Some(None) => recado(
+                "O TMDB não respondeu",
+                "Volte e abra a pessoa de novo para tentar outra vez.",
+                &c,
+            ),
+            Some(Some(_)) if a.capas.is_empty() => recado(
+                "Nada na sua lista",
+                "Nenhum outro título com esta pessoa foi encontrado nas suas listas.",
+                &c,
+            ),
+            Some(Some(_)) => self.grade_de_capas(a.capas.clone(), e),
+        };
+        pagina(&a.pessoa.nome, None, corpo)
     }
 
     /// Nota do IMDb, ou a do TMDB enquanto ela não chega, e o atalho para a página de lá.

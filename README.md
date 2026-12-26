@@ -54,18 +54,23 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 | `M` | Sem som |
 | `Esc` | Sai da tela cheia ou fecha o vídeo |
 
-## Sinopses em português
+## Sinopses, elenco e parecidos
 
-As notas do IMDb funcionam sem nenhuma chave. As sinopses vêm do TMDB e precisam de uma chave sua,
-gratuita: crie-a em [themoviedb.org](https://www.themoviedb.org/settings/api) e cole em *Ajustes*.
+As notas do IMDb funcionam sem nenhuma chave. Sinopse, duração, direção, elenco e coleção vêm do TMDB
+e precisam de uma chave sua, gratuita: crie-a em
+[themoviedb.org](https://www.themoviedb.org/settings/api) e cole em *Ajustes*.
 Título que a lista traz sem o número do TMDB é procurado lá pelo nome e pelo ano.
+
+Na página de cada título aparecem os outros da mesma coleção, o elenco e os parecidos, sempre só com o que
+existe nas suas listas. Clicar em alguém do elenco mostra os outros títulos com essa pessoa. Sem a chave,
+os parecidos são escolhidos pelos gêneros e pela nota.
 
 ## Privacidade
 
 Listas, favoritos, histórico e a chave do TMDB ficam só no seu computador, em `%APPDATA%\SharkTV`,
 cifrados para o seu usuário do Windows. Capas e logos também ficam lá, sem cifra e com até 200 MB,
 para abrir mais rápido. O app fala apenas com os servidores das suas listas e, para
-notas, sinopses e placares, com IMDb, Wikidata, TMDB e ESPN. Para saber se há versão nova, consulta o
+notas, sinopses, elenco e placares, com IMDb, Wikidata, TMDB e ESPN. Para saber se há versão nova, consulta o
 GitHub ao abrir e uma vez por dia, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
 pode conter o usuário e a senha das suas listas.
 
@@ -84,7 +89,7 @@ Uma tag `vX.Y.Z` igual à versão do `Cargo.toml` gera e publica a versão.
 ## Créditos e licença
 
 - Notas: informações cedidas pelo [IMDb](https://www.imdb.com), usadas com permissão.
-- Sinopses: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.
+- Sinopses, elenco e coleções: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.
 - Placares: ESPN.
 - Som Dolby: [oxideav-ac3](https://crates.io/crates/oxideav-ac3), sob a licença MIT, com duas
   [correções](vendor/oxideav-ac3/MUDANCAS.md). Dolby é marca da Dolby Laboratories, sem vínculo com o SharkTV.
