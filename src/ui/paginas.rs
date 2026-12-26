@@ -1021,7 +1021,10 @@ impl Janela {
         if let Some(t) = sinopse {
             textos.push(keyed(
                 "sinopse",
-                texto(t, CORPO).text_wrapping(TextWrapping::Wrap).max_width(820.0),
+                texto(t, CORPO)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .max_width(820.0)
+                    .horizontal_alignment(HorizontalAlignment::Left),
             ));
         } else if self.dados.chave_tmdb.is_empty() {
             textos.push(keyed(
