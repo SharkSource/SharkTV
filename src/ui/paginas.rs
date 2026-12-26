@@ -8,6 +8,7 @@ use nucleo::biblioteca::{Conteudo, Titulo};
 use nucleo::dados::{Favorito, Grupo};
 use nucleo::formato::acervo::{Destaque, TipoTitulo, marca};
 use nucleo::formato::normalizar;
+use nucleo::notas::{Falta, codificar};
 use std::rc::Rc;
 use windows_reactor::*;
 
@@ -178,19 +179,6 @@ fn votos(n: u32) -> String {
         1000.. => format!("{:.1} mil", f64::from(n) / 1e3).replace('.', ","),
         _ => n.to_string(),
     }
-}
-
-/// Texto para o endereço de uma busca.
-fn codificar(t: &str) -> String {
-    t.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() {
-                char::from(b).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
 }
 
 /// `12.301`.
@@ -907,10 +895,13 @@ impl Janela {
         } else {
             d.capa.ano.clone()
         };
+        let ano = if ano.is_empty() { d.info.ano.clone() } else { ano };
         let linha_info = [
             nome_tipo(d.capa.tipo).to_string(),
             ano,
-            self.fichas.generos(d.capa.tipo, &d.capa.nome).unwrap_or_default(),
+            self.fichas
+                .generos(d.capa.tipo, &d.capa.nome)
+                .unwrap_or_else(|| d.info.generos.clone()),
             extra.pais().unwrap_or_default().to_string(),
             extra
                 .classificacao()
@@ -1018,7 +1009,10 @@ impl Janela {
                     .foreground(c.fraco)
                     .text_wrapping(TextWrapping::Wrap),
             ),
-            keyed("notas", self.notas(d, extra.nota, &c, e)),
+            keyed(
+                "notas",
+                self.notas(d, if extra.nota > 0 { extra.nota } else { d.info.nota_tmdb }, &c, e),
+            ),
         ];
         let sinopse = self
             .fichas
@@ -1029,13 +1023,27 @@ impl Janela {
                 "sinopse",
                 texto(t, CORPO).text_wrapping(TextWrapping::Wrap).max_width(820.0),
             ));
-        } else if self.dados.chave_tmdb.is_empty() && self.fichas.codigo(d.capa.tipo, &d.capa.nome).is_some() {
+        } else if self.dados.chave_tmdb.is_empty() {
             textos.push(keyed(
                 "sem-sinopse",
                 HyperlinkButton::new()
                     .margin(Thickness::new(-12.0, 0.0, 0.0, 0.0))
                     .on_click(ao(e, Acao::Ir(Pagina::Ajustes)))
                     .content("Ativar sinopses em Ajustes"),
+            ));
+        } else if let Some(f) = d.info.falta {
+            textos.push(keyed(
+                "falta-sinopse",
+                texto(
+                    match f {
+                        Falta::ChaveRecusada => "Sem sinopse: o TMDB não aceitou a chave guardada em Ajustes.",
+                        Falta::NaoAchou => "O TMDB não tem sinopse para este título.",
+                        Falta::SemResposta => "Sem sinopse: o TMDB não respondeu. Abra o título de novo para tentar.",
+                    },
+                    CORPO,
+                )
+                .foreground(c.fraco)
+                .text_wrapping(TextWrapping::Wrap),
             ));
         }
         textos.push(keyed(

@@ -58,6 +58,7 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 
 As notas do IMDb funcionam sem nenhuma chave. As sinopses vêm do TMDB e precisam de uma chave sua,
 gratuita: crie-a em [themoviedb.org](https://www.themoviedb.org/settings/api) e cole em *Ajustes*.
+Título que a lista traz sem o número do TMDB é procurado lá pelo nome e pelo ano.
 
 ## Privacidade
 

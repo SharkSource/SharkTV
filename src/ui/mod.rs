@@ -20,7 +20,7 @@ use nucleo::formato::catalogo::{CATEGORIAS, Radio};
 use nucleo::formato::guia::Guia;
 use nucleo::formato::{Canal, normalizar};
 use nucleo::jogos::{self, Jogo};
-use nucleo::notas::{self, Info};
+use nucleo::notas::{self, Info, Procurado};
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -537,13 +537,8 @@ impl Component for Janela {
                 }
             }
             Message::Info(id, i) => {
-                if self.detalhe.as_ref().is_some_and(|d| d.id == id) {
-                    if i.chave_recusada {
-                        self.avisar("O TMDB não aceitou a chave. Confira-a em Ajustes.".into());
-                    }
-                    if let Some(d) = &mut self.detalhe {
-                        d.info = i;
-                    }
+                if let Some(d) = self.detalhe.as_mut().filter(|d| d.id == id) {
+                    d.info = i;
                 }
             }
             Message::Placares(v) => {
@@ -1376,10 +1371,18 @@ impl Janela {
             retomar: false,
             info: Info::default(),
         };
-        if let Some(codigo) = self.fichas.codigo(tipo, &d.capa.nome) {
-            let chave = self.dados.chave_tmdb.clone();
-            context.spawn_background(move |_| Message::Info(id, notas::buscar(codigo, tipo.eh_serie(), &chave)));
-        }
+        let procurado = Procurado {
+            codigo: self.fichas.codigo(tipo, &d.capa.nome),
+            nome: d.capa.nome.clone(),
+            ano: t.as_ref().map(|t| t.ano.to_string()).unwrap_or_default(),
+            serie: tipo.eh_serie(),
+        };
+        let chave = self.dados.chave_tmdb.clone();
+        let envio = context.completion();
+        context.spawn_background(move |_| {
+            notas::buscar(&procurado, &chave, |i| _ = envio.clone().complete(Message::Info(id, i)));
+            Message::Nada
+        });
         match t {
             Some(t) => {
                 d.capa = paginas::capa_de(&t);

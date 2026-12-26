@@ -5,8 +5,9 @@
 //! gratuita do próprio usuário.
 
 use crate::dados;
+use crate::formato::normalizar;
 use crate::rede::{self, falha};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -26,27 +27,68 @@ pub struct Info {
     /// Nota vezes 10 e votos.
     pub nota: Option<(u8, u32)>,
     pub sinopse: Option<String>,
-    /// A chave do TMDB não foi aceita.
-    pub chave_recusada: bool,
+    /// Do TMDB, para o título que veio sem ficha na lista.
+    pub generos: String,
+    pub ano: String,
+    /// Nota do TMDB vezes 10; 0 quando não há.
+    pub nota_tmdb: u8,
+    /// Por que não há sinopse, para dizer na página.
+    pub falta: Option<Falta>,
 }
 
-/// Demora: fora da thread da janela. O que não for encontrado fica vazio.
-pub fn buscar(codigo: u32, serie: bool, chave: &str) -> Info {
-    let mut info = Info::default();
-    if !chave.trim().is_empty() {
-        match tmdb(codigo, serie, chave.trim()) {
-            Ok(r) => {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Falta {
+    ChaveRecusada,
+    NaoAchou,
+    SemResposta,
+}
+
+/// O título como está na lista.
+pub struct Procurado {
+    /// Número no TMDB, quando a lista o traz.
+    pub codigo: Option<u32>,
+    pub nome: String,
+    pub ano: String,
+    pub serie: bool,
+}
+
+/// Demora: fora da thread da janela. Chama `avisar` com a sinopse assim que ela chega e de novo
+/// com a nota do IMDb, que na primeira vez depende de um arquivo grande.
+pub fn buscar(p: &Procurado, chave: &str, avisar: impl Fn(Info)) {
+    let (mut info, chave) = (Info::default(), chave.trim());
+    let mut codigo = p.codigo;
+    if !chave.is_empty() {
+        let achado = match codigo {
+            Some(c) => Ok(Some(c)),
+            None => pelo_nome(p, chave),
+        };
+        codigo = *achado.as_ref().unwrap_or(&None);
+        match achado.and_then(|c| c.map(|c| tmdb(c, p.serie, chave)).transpose()) {
+            Ok(Some(r)) => {
                 info.sinopse = Some(r.overview).filter(|s| !s.trim().is_empty());
+                info.falta = info.sinopse.is_none().then_some(Falta::NaoAchou);
                 info.imdb = r.external_ids.imdb_id.filter(|i| eh_codigo(i));
+                info.generos = r.genres.into_iter().map(|g| g.name).collect::<Vec<_>>().join(", ");
+                let data = if p.serie { r.first_air_date } else { r.release_date };
+                info.ano = data.get(..4).unwrap_or_default().into();
+                info.nota_tmdb = (r.vote_average * 10.0).round() as u8;
             }
-            Err(e) => info.chave_recusada = e.kind() == io::ErrorKind::PermissionDenied,
+            Ok(None) => info.falta = Some(Falta::NaoAchou),
+            Err(e) => {
+                info.falta = Some(match e.kind() {
+                    io::ErrorKind::PermissionDenied => Falta::ChaveRecusada,
+                    io::ErrorKind::NotFound => Falta::NaoAchou,
+                    _ => Falta::SemResposta,
+                });
+            }
         }
+        avisar(info.clone());
     }
     if info.imdb.is_none() {
-        info.imdb = wikidata(codigo, serie);
+        info.imdb = codigo.and_then(|c| wikidata(c, p.serie));
     }
     info.nota = info.imdb.as_deref().and_then(nota);
-    info
+    avisar(info);
 }
 
 fn eh_codigo(t: &str) -> bool {
@@ -54,44 +96,189 @@ fn eh_codigo(t: &str) -> bool {
         .is_some_and(|n| n.len() >= 7 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Tmdb {
     overview: String,
     external_ids: Codigos,
+    genres: Vec<Genero>,
+    release_date: String,
+    first_air_date: String,
+    vote_average: f32,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Codigos {
     imdb_id: Option<String>,
 }
 
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Genero {
+    name: String,
+}
+
+fn pedir(caminho: &str, chave: &str) -> io::Result<String> {
+    let url = format!("https://api.themoviedb.org/3/{caminho}");
+    // A chave longa (v4) vai no cabeçalho; a curta (v3), no endereço.
+    if chave.len() > 40 {
+        rede::texto_com(&url, &[("Authorization", &format!("Bearer {chave}"))])
+    } else {
+        rede::texto_com(&format!("{url}&api_key={chave}"), &[])
+    }
+}
+
 fn tmdb(codigo: u32, serie: bool, chave: &str) -> io::Result<Tmdb> {
     let tipo = if serie { "tv" } else { "movie" };
-    let guardado = format!("tmdb:{tipo}:{codigo}");
+    let guardado = format!("tmdb2:{tipo}:{codigo}");
     if let Some(t) = dados::ler_copia(&guardado) {
         return serde_json::from_str(&t).map_err(falha);
     }
-    let pedir = |lingua: &str| -> io::Result<String> {
-        let url =
-            format!("https://api.themoviedb.org/3/{tipo}/{codigo}?language={lingua}&append_to_response=external_ids");
-        // A chave longa (v4) vai no cabeçalho; a curta (v3), no endereço.
-        if chave.len() > 40 {
-            rede::texto_com(&url, &[("Authorization", &format!("Bearer {chave}"))])
+    let em = |lingua: &str| -> io::Result<Tmdb> {
+        let t = pedir(
+            &format!("{tipo}/{codigo}?language={lingua}&append_to_response=external_ids"),
+            chave,
+        )?;
+        serde_json::from_str(&t).map_err(falha)
+    };
+    let mut r = em("pt-BR")?;
+    if r.overview.trim().is_empty() {
+        r.overview = em("en-US")?.overview;
+    }
+    dados::guardar_copia(&guardado, &serde_json::to_string(&r)?);
+    Ok(r)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Busca {
+    results: Vec<Candidato>,
+}
+
+/// Filmes trazem `title`; séries, `name`.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Candidato {
+    id: u32,
+    title: String,
+    name: String,
+    original_title: String,
+    original_name: String,
+    release_date: String,
+    first_air_date: String,
+    vote_count: u32,
+}
+
+impl Candidato {
+    /// Nome igual em português ou no original.
+    fn se_chama(&self, nome: &str) -> bool {
+        let nome = normalizar(nome);
+        !nome.is_empty()
+            && [&self.title, &self.name, &self.original_title, &self.original_name]
+                .iter()
+                .any(|t| normalizar(t) == nome)
+    }
+
+    fn ano(&self) -> Option<i32> {
+        let d = if self.release_date.is_empty() {
+            &self.first_air_date
         } else {
-            rede::texto_com(&format!("{url}&api_key={chave}"), &[])
+            &self.release_date
+        };
+        d.get(..4)?.parse().ok()
+    }
+}
+
+/// Procura no TMDB o título que a lista trouxe sem número.
+fn pelo_nome(p: &Procurado, chave: &str) -> io::Result<Option<u32>> {
+    let (nome, ano) = separar_ano(&p.nome);
+    let (nome, numero) = separar_numero(nome);
+    let ano = if ano.is_empty() { p.ano.as_str() } else { ano };
+    let tipo = if p.serie { "tv" } else { "movie" };
+    let guardado = format!("tmdb-nome:{tipo}:{}", p.nome);
+    if let Some(c) = dados::ler_copia(&guardado).and_then(|t| t.parse().ok()) {
+        return Ok(Some(c));
+    }
+    let achar = || -> io::Result<Option<u32>> {
+        if let Some(n) = numero
+            && let Ok(t) = pedir(&format!("{tipo}/{n}?language=pt-BR"), chave)
+            && serde_json::from_str::<Candidato>(&t).is_ok_and(|c| c.se_chama(nome))
+        {
+            return Ok(Some(n));
+        }
+        let buscar = |t: &str| -> io::Result<Vec<Candidato>> {
+            let busca = format!("search/{tipo}?language=pt-BR&query={}", codificar(t));
+            let r: Busca = serde_json::from_str(&pedir(&busca, chave)?).map_err(falha)?;
+            Ok(r.results)
+        };
+        if let Some(c) = escolher(&buscar(nome)?, &[nome], ano) {
+            return Ok(Some(c));
+        }
+        // "Título em português - Título original" é comum nas listas; os dois têm de bater.
+        match nome.split_once(" - ") {
+            Some((a, b)) => Ok(escolher(&buscar(b)?, &[a, b], ano)),
+            None => Ok(None),
         }
     };
-    let mut t = pedir("pt-BR")?;
-    let mut r: Tmdb = serde_json::from_str(&t).map_err(falha)?;
-    if r.overview.trim().is_empty() {
-        t = pedir("en-US")?;
-        r = serde_json::from_str(&t).map_err(falha)?;
+    let achado = achar()?;
+    if let Some(c) = achado {
+        dados::guardar_copia(&guardado, &c.to_string());
     }
-    let resumo = serde_json::json!({ "overview": r.overview, "external_ids": { "imdb_id": r.external_ids.imdb_id } });
-    dados::guardar_copia(&guardado, &resumo.to_string());
-    Ok(r)
+    Ok(achado)
+}
+
+/// Só aceita nome igual e ano próximo: a lista pode trazer o da estreia no Brasil. Sem o ano, nomes
+/// repetidos ficam sem sinopse: melhor do que mostrar a de outro filme.
+fn escolher(achados: &[Candidato], nomes: &[&str], ano: &str) -> Option<u32> {
+    let mut iguais = achados.iter().filter(|c| nomes.iter().all(|n| c.se_chama(n)));
+    if let Ok(ano) = ano.parse::<i32>() {
+        return iguais
+            .filter(|c| c.ano().is_some_and(|a| (a - ano).abs() <= 2))
+            .max_by_key(|c| c.vote_count)
+            .map(|c| c.id);
+    }
+    let c = iguais.next()?;
+    iguais.next().is_none().then_some(c.id)
+}
+
+/// Algumas listas põem o número do TMDB no fim: "Irmãos [542491]". E o idioma: "Irmãos Legendado".
+fn separar_numero(nome: &str) -> (&str, Option<u32>) {
+    let (nome, numero) = match nome.strip_suffix(']').and_then(|r| r.rsplit_once('[')) {
+        Some((antes, n)) if !antes.trim().is_empty() && n.parse::<u32>().is_ok() => (antes.trim(), n.parse().ok()),
+        _ => (nome, None),
+    };
+    let nome = [" Legendado", " Dublado"]
+        .iter()
+        .find_map(|f| nome.strip_suffix(f))
+        .unwrap_or(nome);
+    (nome.trim(), numero)
+}
+
+/// Tira os anos do fim: "Logan Lucky (2017) (2017)" vira "Logan Lucky" e "2017".
+fn separar_ano(nome: &str) -> (&str, &str) {
+    let (mut resto, mut ano) = (nome.trim(), "");
+    while let Some((antes, a)) = resto.strip_suffix(')').and_then(|r| r.rsplit_once('('))
+        && a.len() == 4
+        && a.bytes().all(|b| b.is_ascii_digit())
+        && !antes.trim().is_empty()
+    {
+        (resto, ano) = (antes.trim(), a);
+    }
+    (resto, ano)
+}
+
+/// Texto para dentro de um endereço.
+pub fn codificar(t: &str) -> String {
+    t.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 /// O Wikidata liga o número do TMDB ao do IMDb.
@@ -211,5 +398,50 @@ mod testes {
         assert_eq!(procurar(&mut f, 10_000_000).unwrap(), Some((71, 50)));
         assert_eq!(procurar(&mut f, 7).unwrap(), None);
         assert!(eh_codigo("tt0111161") && !eh_codigo("nm0111161") && !eh_codigo("tt1/../x"));
+    }
+
+    #[test]
+    fn separa_o_ano_do_nome() {
+        assert_eq!(separar_ano("Logan Lucky (2017)"), ("Logan Lucky", "2017"));
+        assert_eq!(separar_ano("007: Sem Tempo (2021) (2021)"), ("007: Sem Tempo", "2021"));
+        assert_eq!(separar_ano("1917"), ("1917", ""));
+        assert_eq!(separar_ano("(2012)"), ("(2012)", ""));
+        assert_eq!(separar_ano("Nome (Legendado)"), ("Nome (Legendado)", ""));
+    }
+
+    #[test]
+    fn so_escolhe_o_titulo_certo() {
+        let c = |id, title: &str, original: &str, data: &str, vote_count| Candidato {
+            id,
+            title: title.into(),
+            original_title: original.into(),
+            release_date: data.into(),
+            vote_count,
+            ..Candidato::default()
+        };
+        let v = [
+            c(1, "Tangled Up", "", "2010-01-01", 5),
+            c(2, "Tangled", "", "2001-05-01", 9),
+            c(3, "TANGLED!", "", "2010-11-24", 900),
+            c(4, "Tangled", "", "2012-01-01", 1),
+            c(5, "Menina da Janela", "Camdaki Kız", "2021-01-01", 7),
+        ];
+        assert_eq!(escolher(&v, &["Tangled"], "2010"), Some(3));
+        assert_eq!(escolher(&v, &["Tangled"], "2012"), Some(3)); // o conhecido, com o ano trocado
+        assert_eq!(escolher(&v, &["Tangled"], "2002"), Some(2));
+        assert_eq!(escolher(&v, &["Tangled"], "1990"), None);
+        assert_eq!(escolher(&v, &["Tangled"], ""), None);
+        assert_eq!(escolher(&v, &["Tangled up"], ""), Some(1));
+        assert_eq!(escolher(&v, &["???"], ""), None);
+        assert_eq!(escolher(&v, &["Menina da Janela", "Camdaki Kız"], ""), Some(5));
+        assert_eq!(escolher(&v, &["Tangled Up", "Part. Fulano"], ""), None);
+    }
+
+    #[test]
+    fn separa_o_numero_e_o_idioma() {
+        assert_eq!(separar_numero("Irmãos [542491]"), ("Irmãos", Some(542_491)));
+        assert_eq!(separar_numero("Hustlers Legendado"), ("Hustlers", None));
+        assert_eq!(separar_numero("[REC]"), ("[REC]", None));
+        assert_eq!(separar_numero("Filme [HD]"), ("Filme [HD]", None));
     }
 }
