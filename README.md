@@ -41,6 +41,7 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 - **Player**: decodificação pela placa de vídeo, legendas com tamanho e cor, velocidade de 0,5x a 2x,
   troca de áudio e de fonte, preencher a tela e teclas de mídia do Windows.
 - **Som Dolby** (AC-3 e E-AC-3) em estéreo ou 5.1, sem depender de codec instalado no Windows.
+- **Atualização**: avisa quando há versão nova e instala com um clique. No zip, abre a página de download.
 - **Cópia dos dados** em arquivo, para levar a outro computador.
 
 | Tecla | Efeito |
@@ -63,7 +64,8 @@ gratuita: crie-a em [themoviedb.org](https://www.themoviedb.org/settings/api) e 
 Listas, favoritos, histórico e a chave do TMDB ficam só no seu computador, em `%APPDATA%\SharkTV`,
 cifrados para o seu usuário do Windows. Capas e logos também ficam lá, sem cifra e com até 200 MB,
 para abrir mais rápido. O app fala apenas com os servidores das suas listas e, para
-notas, sinopses e placares, com IMDb, Wikidata, TMDB e ESPN. O arquivo exportado **não** é cifrado e
+notas, sinopses e placares, com IMDb, Wikidata, TMDB e ESPN. Para saber se há versão nova, consulta o
+GitHub ao abrir e uma vez por dia, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
 pode conter o usuário e a senha das suas listas.
 
 ## Compilar

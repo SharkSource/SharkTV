@@ -105,6 +105,8 @@ pub struct Dados {
     pub legenda: Legenda,
     /// Chave do TMDB do próprio usuário, para as sinopses. Não vai para a cópia em arquivo.
     pub chave_tmdb: String,
+    /// Consulta o GitHub ao abrir e uma vez por dia.
+    pub procurar_versao: bool,
 }
 
 impl Default for Dados {
@@ -120,6 +122,7 @@ impl Default for Dados {
             vistos: Vec::new(),
             legenda: Legenda::default(),
             chave_tmdb: String::new(),
+            procurar_versao: true,
         }
     }
 }

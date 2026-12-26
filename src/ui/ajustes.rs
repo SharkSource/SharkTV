@@ -3,7 +3,8 @@
 use super::paginas::{combo, milhar};
 use super::tema::*;
 use super::tocador::{CORES, TAMANHOS};
-use super::{Acao, Enviar, Janela, Message, ao};
+use super::{Acao, Enviar, Janela, Message, Novidade, ao};
+use nucleo::atualizacao::Nova;
 use nucleo::dados::{Legenda, Lista};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -230,6 +231,92 @@ impl Janela {
         )
     }
 
+    /// O que dizer da versão e o que o botão ao lado faz; sem botão, há algo em andamento.
+    fn situacao_da_versao(&self) -> (String, Option<(&'static str, Acao)>) {
+        let procurar = Some(("Procurar agora", Acao::ProcurarVersao));
+        let nova = |n: &Nova| {
+            if n.instalavel() {
+                "Atualizar"
+            } else {
+                "Abrir página de download"
+            }
+        };
+        match &self.novidade {
+            Novidade::Nenhuma => ("Versão instalada.".into(), procurar),
+            Novidade::Procurando => ("Procurando…".into(), None),
+            Novidade::EmDia => ("Você está na versão mais recente.".into(), procurar),
+            Novidade::Nova(n) => (
+                format!("A versão {} está disponível.", n.versao),
+                Some((nova(n), Acao::Instalar)),
+            ),
+            Novidade::Baixando(n, p) => (format!("Baixando a versão {}: {p}%", n.versao), None),
+            Novidade::Pronta(n, _) => (
+                format!(
+                    "A versão {} já foi baixada. O app fecha, instala e abre de novo.",
+                    n.versao
+                ),
+                Some(("Instalar e reabrir", Acao::Instalar)),
+            ),
+            Novidade::Instalando => ("Instalando. O app já vai fechar e abrir de novo.".into(), None),
+            Novidade::Falhou(e) => (format!("Não deu certo: {e}."), procurar),
+        }
+    }
+
+    /// Aviso no alto da página enquanto há uma versão nova.
+    pub(super) fn faixa_da_versao(&self, c: &Cores, e: &Enviar) -> Option<View> {
+        let mostra = match self.novidade {
+            Novidade::Nova(_) | Novidade::Pronta(..) => !self.adiada,
+            Novidade::Baixando(..) | Novidade::Instalando => true,
+            _ => false,
+        };
+        if !mostra {
+            return None;
+        }
+        let (situacao, botao) = self.situacao_da_versao();
+        let mut botoes = Vec::new();
+        if let Some((nome, acao)) = botao {
+            botoes.push(keyed(
+                "sim",
+                Button::new()
+                    .style(ButtonStyle::Accent)
+                    .on_click(ao(e, acao))
+                    .content(nome),
+            ));
+            botoes.push(keyed(
+                "nao",
+                Button::new().on_click(ao(e, Acao::AdiarVersao)).content("Agora não"),
+            ));
+        }
+        Some(
+            cartao()
+                .margin(Thickness::new(MARGEM, 16.0, MARGEM, 0.0))
+                .padding(Thickness::xy(16.0, 12.0))
+                .content(
+                    Grid::new()
+                        .column_spacing(16.0)
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .children((
+                            StackPanel::new()
+                                .spacing(2.0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .children((
+                                    texto("Atualização do SharkTV", CORPO),
+                                    texto(situacao, LEGENDA)
+                                        .foreground(c.fraco)
+                                        .text_wrapping(TextWrapping::Wrap),
+                                )),
+                            StackPanel::new()
+                                .grid_column(1)
+                                .orientation(Orientation::Horizontal)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .spacing(8.0)
+                                .keyed_children(botoes),
+                        )),
+                )
+                .into(),
+        )
+    }
+
     pub(super) fn ajustes(&self, e: &Enviar) -> View {
         let c = cores(self.esquema);
         let grupo = |t: &str| {
@@ -432,11 +519,32 @@ impl Janela {
                     .into(),
             ),
         ));
+        v.push(keyed("atualizacao", grupo("Atualização do app")));
+        let (situacao, botao) = self.situacao_da_versao();
         v.push(keyed(
             "versao",
-            texto(concat!("SharkTV ", env!("CARGO_PKG_VERSION")), LEGENDA)
-                .foreground(c.fraco)
-                .margin(Thickness::new(0.0, 16.0, 0.0, 0.0)),
+            opcao(
+                concat!("SharkTV ", env!("CARGO_PKG_VERSION")),
+                &situacao,
+                match botao {
+                    Some((nome, acao)) => Button::new().on_click(ao(e, acao)).content(nome).into(),
+                    None => Button::new().is_enabled(false).content("Procurar agora").into(),
+                },
+            ),
+        ));
+        v.push(keyed(
+            "procurar",
+            opcao(
+                "Procurar versões novas sozinho",
+                "Consulta o GitHub ao abrir e uma vez por dia. Nada é instalado sem você pedir.",
+                ToggleSwitch::new()
+                    .is_on(self.dados.procurar_versao)
+                    .automation_name("Procurar versões novas sozinho")
+                    .on_content("")
+                    .off_content("")
+                    .on_toggled(e.callback(|s: bool| Message::Acao(Acao::AvisarVersao(s))))
+                    .into(),
+            ),
         ));
         v.push(keyed(
             "creditos",

@@ -12,6 +12,7 @@ use crate::midia::{Botao, Midia};
 use crate::sistema::{self, Arquivo};
 use ajustes::Formulario;
 use cartoes::Capa;
+use nucleo::atualizacao::{self, Nova};
 use nucleo::biblioteca::{self, Conteudo, Parte, Titulo};
 use nucleo::dados::{Dados, Favorito, Legenda, Lista};
 use nucleo::formato::acervo::{Destaque, Detalhes, Episodio, Fichas, TipoTitulo, Versao, marca};
@@ -38,6 +39,9 @@ const DIGITACAO: Duration = Duration::from_millis(150);
 const MINUTO: Duration = Duration::from_secs(60);
 /// O guia e as listas mudam ao longo do dia.
 const VALIDADE: Duration = Duration::from_secs(6 * 3600);
+/// Entre uma consulta de versão nova e outra; sem rede, tenta antes.
+const CONSULTA: Duration = Duration::from_secs(24 * 3600);
+const CONSULTA_FALHOU: Duration = Duration::from_secs(15 * 60);
 /// Placares velhos demais para a página de Eventos.
 const PLACAR: Duration = Duration::from_secs(100);
 const MAXIMO_ACHADOS: usize = 60;
@@ -168,6 +172,11 @@ pub enum Acao {
     GuardarChave,
     Exportar,
     Importar,
+    ProcurarVersao,
+    /// Baixa e instala, ou abre a página quando não dá para instalar daqui.
+    Instalar,
+    AdiarVersao,
+    AvisarVersao(bool),
     FecharAviso,
     Player(Controle),
 }
@@ -192,6 +201,10 @@ pub enum Message {
     /// Cópia guardada em arquivo, ou o motivo de não ter sido.
     Exportou(std::result::Result<String, String>),
     Importou(std::result::Result<String, String>),
+    /// Resposta da consulta e se foi o usuário que pediu.
+    Versao(std::result::Result<Option<Nova>, String>, bool),
+    Baixou(u8),
+    Instalador(std::result::Result<PathBuf, String>),
     Midia(Botao),
     /// O player mudou de fase.
     Player,
@@ -217,6 +230,21 @@ pub fn duracao(s: i64) -> String {
     } else {
         format!("{m}:{s:02}")
     }
+}
+
+/// Em que pé está a versão nova.
+#[derive(Clone, Default, PartialEq)]
+enum Novidade {
+    #[default]
+    Nenhuma,
+    Procurando,
+    EmDia,
+    Nova(Nova),
+    Baixando(Nova, u8),
+    /// Baixada enquanto um vídeo tocava: espera o usuário mandar instalar.
+    Pronta(Nova, PathBuf),
+    Instalando,
+    Falhou(String),
 }
 
 /// Página aberta de um filme ou série.
@@ -339,6 +367,11 @@ pub struct Janela {
     adicionando: bool,
     chave: String,
 
+    novidade: Novidade,
+    /// "Agora não": some da frente, mas continua em Ajustes.
+    adiada: bool,
+    proxima_consulta: Instant,
+
     midia: Option<Midia>,
     player: Option<Tocador>,
     pedidos: u32,
@@ -399,6 +432,9 @@ impl Component for Janela {
             formulario: Formulario::default(),
             adicionando: false,
             chave: String::new(),
+            novidade: Novidade::default(),
+            adiada: false,
+            proxima_consulta: Instant::now(),
             midia: None,
             player: None,
             pedidos: 0,
@@ -419,6 +455,11 @@ impl Component for Janela {
             Message::Pronta(w.as_raw() as isize)
         });
         j.carregar(context);
+        context.spawn_background(|_| {
+            atualizacao::limpar();
+            Message::Nada
+        });
+        j.procurar_versao(false, context);
         j
     }
 
@@ -466,6 +507,7 @@ impl Component for Janela {
                 if self.pagina == Pagina::Eventos {
                     self.buscar_placares(context);
                 }
+                self.procurar_versao(false, context);
             }
             Message::Conteudo(id, c) => {
                 if let Some(d) = self.detalhe.as_mut().filter(|d| d.id == id) {
@@ -516,6 +558,13 @@ impl Component for Janela {
             Message::Exportou(Ok(onde)) => self.recado(format!("Cópia guardada em {onde}.")),
             Message::Exportou(Err(e)) => self.avisar(format!("Não foi possível guardar a cópia: {e}.")),
             Message::Importou(r) => self.importar(r, context),
+            Message::Versao(r, pedida) => self.versao_chegou(r, pedida),
+            Message::Baixou(p) => {
+                if let Novidade::Baixando(_, q) = &mut self.novidade {
+                    *q = p;
+                }
+            }
+            Message::Instalador(r) => self.baixou(r),
             Message::Midia(b) => self.controlar(tocador::do_botao(b), context),
             Message::Player => self.player_mudou(context),
             Message::Medida(p, e) => {
@@ -650,8 +699,12 @@ impl Janela {
         }
         let c = cores(self.esquema);
         let mut partes = Vec::new();
+        let mut topo = Vec::new();
+        if let Some(v) = self.faixa_da_versao(&c, e) {
+            topo.push(keyed("versao", v));
+        }
         if let Some((peso, a)) = self.avisos.first() {
-            partes.push(keyed(
+            topo.push(keyed(
                 "aviso",
                 InfoBar::new()
                     .margin(Thickness::new(MARGEM, 16.0, MARGEM, 0.0))
@@ -660,6 +713,9 @@ impl Janela {
                     .message(a)
                     .on_closed(ao(e, Acao::FecharAviso)),
             ));
+        }
+        if !topo.is_empty() {
+            partes.push(keyed("topo", StackPanel::new().keyed_children(topo)));
         }
         let (chave, corpo) = match &self.detalhe {
             Some(d) => (format!("t{}", d.id), self.pagina_do_titulo(d, e)),
@@ -932,6 +988,15 @@ impl Janela {
                 d.continuar.clear();
                 d.ultimo_canal = None;
             }),
+            Acao::ProcurarVersao => self.procurar_versao(true, context),
+            Acao::Instalar => self.atualizar_app(context),
+            Acao::AdiarVersao => self.adiada = true,
+            Acao::AvisarVersao(sim) => {
+                if sim != self.dados.procurar_versao {
+                    self.mudar_dados(|d| d.procurar_versao = sim);
+                    self.procurar_versao(false, context);
+                }
+            }
             Acao::FecharAviso => {
                 if !self.avisos.is_empty() {
                     self.avisos.remove(0);
@@ -961,6 +1026,86 @@ impl Janela {
         self.avisos.retain(|a| a.0 != InfoBarSeverity::Success);
         self.avisos.insert(0, (InfoBarSeverity::Success, t));
         self.versao += 1;
+    }
+
+    /// Consulta o GitHub: quando o usuário pede ou, se ele deixou, uma vez por dia.
+    fn procurar_versao(&mut self, pedida: bool, context: &ComponentContext<Self>) {
+        let livre = matches!(
+            self.novidade,
+            Novidade::Nenhuma | Novidade::EmDia | Novidade::Nova(_) | Novidade::Falhou(_)
+        );
+        let hora = self.dados.procurar_versao && Instant::now() >= self.proxima_consulta;
+        if !livre || !(pedida || hora) {
+            return;
+        }
+        self.proxima_consulta = Instant::now() + CONSULTA;
+        if pedida {
+            self.novidade = Novidade::Procurando;
+        }
+        context.spawn_background(move |_| Message::Versao(atualizacao::procurar().map_err(|e| e.to_string()), pedida));
+    }
+
+    fn versao_chegou(&mut self, r: std::result::Result<Option<Nova>, String>, pedida: bool) {
+        // A consulta automática não atrapalha um download pedido enquanto ela corria.
+        if matches!(
+            self.novidade,
+            Novidade::Baixando(..) | Novidade::Pronta(..) | Novidade::Instalando
+        ) {
+            return;
+        }
+        match r {
+            Ok(Some(n)) => {
+                self.adiada &= matches!(&self.novidade, Novidade::Nova(v) if *v == n);
+                self.novidade = Novidade::Nova(n);
+            }
+            Ok(None) => self.novidade = Novidade::EmDia,
+            Err(e) => {
+                self.proxima_consulta = Instant::now() + CONSULTA_FALHOU;
+                // Sem ninguém ter pedido, a falha não interessa: tenta de novo mais tarde.
+                if pedida {
+                    self.novidade = Novidade::Falhou(e);
+                }
+            }
+        }
+    }
+
+    fn atualizar_app(&mut self, context: &ComponentContext<Self>) {
+        match self.novidade.clone() {
+            Novidade::Nova(n) if n.instalavel() => {
+                self.adiada = false;
+                self.novidade = Novidade::Baixando(n.clone(), 0);
+                let envio = context.completion();
+                context.spawn_background(move |_| {
+                    let r = n.baixar(|p| _ = envio.clone().complete(Message::Baixou(p)));
+                    Message::Instalador(r.map_err(|e| e.to_string()))
+                });
+            }
+            Novidade::Nova(_) => sistema::abrir_pagina(atualizacao::PAGINA),
+            Novidade::Pronta(_, c) => self.instalar(&c),
+            _ => {}
+        }
+    }
+
+    fn baixou(&mut self, r: std::result::Result<PathBuf, String>) {
+        let Novidade::Baixando(n, _) = self.novidade.clone() else {
+            return;
+        };
+        match r {
+            // Instalar fecha o app: com um vídeo aberto, quem decide a hora é o usuário.
+            Ok(c) if self.player.is_some() => self.novidade = Novidade::Pronta(n, c),
+            Ok(c) => self.instalar(&c),
+            Err(e) => {
+                self.novidade = Novidade::Nova(n);
+                self.avisar(format!("Não foi possível baixar a atualização: {e}."));
+            }
+        }
+    }
+
+    fn instalar(&mut self, instalador: &std::path::Path) {
+        self.novidade = match atualizacao::instalar(instalador) {
+            Ok(()) => Novidade::Instalando,
+            Err(e) => Novidade::Falhou(format!("o instalador não abriu ({})", e.kind())),
+        };
     }
 
     fn importar(&mut self, r: std::result::Result<String, String>, context: &ComponentContext<Self>) {

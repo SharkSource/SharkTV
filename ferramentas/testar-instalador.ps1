@@ -48,6 +48,14 @@ $env:SHARKTV_DADOS = $null
 $apareceu = Esperar 60 { $janela.Refresh(); $janela.HasExited -or $janela.MainWindowHandle -ne 0 }
 Conferir 'a janela abriu' ($apareceu -and -not $janela.HasExited)
 
+# O que a atualização pelo app faz: instala por cima com ele aberto e o abre de novo.
+$processo = Start-Process $instalador -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ABRIR=1' -PassThru -Wait
+Conferir "atualização terminou com código $($processo.ExitCode)" ($processo.ExitCode -eq 0)
+Conferir 'a versão antiga foi fechada' (Esperar 10 { $janela.HasExited })
+$aberto = { Get-Process SharkTV -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1 }
+Conferir 'o app abriu de novo sozinho' (Esperar 60 { & $aberto })
+$janela = & $aberto
+
 # Continua aberta de propósito: o desinstalador precisa fechá-la.
 $criada = -not (Test-Path $dados)
 New-Item -ItemType Directory -Force $dados | Out-Null

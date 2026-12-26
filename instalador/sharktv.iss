@@ -54,8 +54,15 @@ Name: "{userdesktop}\SharkTV"; Filename: "{app}\SharkTV.exe"; Tasks: area
 
 [Run]
 Filename: "{app}\SharkTV.exe"; Description: "Abrir o SharkTV"; Flags: nowait postinstall skipifsilent
+; Na atualização pelo próprio app, ele abre de novo sozinho.
+Filename: "{app}\SharkTV.exe"; Flags: nowait skipifnotsilent; Check: PediuParaAbrir
 
 [Code]
+function PediuParaAbrir: Boolean;
+begin
+  Result := ExpandConstant('{param:ABRIR|0}') = '1';
+end;
+
 { Primeiro pede para fechar, para o ponto do filme ser guardado; só depois força. }
 procedure EncerrarPrograma;
 var

@@ -1,3 +1,4 @@
+pub mod atualizacao;
 pub mod biblioteca;
 pub mod dados;
 pub mod formato;
