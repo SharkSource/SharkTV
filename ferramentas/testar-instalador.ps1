@@ -49,7 +49,10 @@ $apareceu = Esperar 60 { $janela.Refresh(); $janela.HasExited -or $janela.MainWi
 Conferir 'a janela abriu' ($apareceu -and -not $janela.HasExited)
 
 # O que a atualização pelo app faz: instala por cima com ele aberto e o abre de novo.
-$processo = Start-Process $instalador -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ABRIR=1' -PassThru -Wait
+# Sem -Wait, que esperaria também o app reaberto, e ele não fecha.
+$processo = Start-Process $instalador -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ABRIR=1' -PassThru
+$null = $processo.Handle # sem isto, o código de saída se perde
+Conferir 'a atualização terminou' ($processo.WaitForExit(180000))
 Conferir "atualização terminou com código $($processo.ExitCode)" ($processo.ExitCode -eq 0)
 Conferir 'a versão antiga foi fechada' (Esperar 10 { $janela.HasExited })
 $aberto = { Get-Process SharkTV -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1 }
