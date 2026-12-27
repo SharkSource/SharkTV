@@ -78,6 +78,27 @@ pub fn falha(e: impl ToString) -> io::Error {
     io::Error::other(e.to_string())
 }
 
+const SEM_SERVIDOR: &str = "servidor não encontrado, confira o endereço e a conexão";
+
+/// O erro de rede do Windows, que vem em inglês ou sem explicação.
+pub(crate) fn em_palavras(e: &io::Error) -> &'static str {
+    use io::ErrorKind::{
+        ConnectionAborted, ConnectionRefused, ConnectionReset, HostUnreachable, NetworkUnreachable, TimedOut,
+        UnexpectedEof,
+    };
+    // Os códigos do Windows para um nome que não existe ou não pôde ser consultado.
+    if matches!(e.raw_os_error(), Some(11001..=11004)) {
+        return SEM_SERVIDOR;
+    }
+    match e.kind() {
+        ConnectionRefused => "o servidor recusou a conexão",
+        ConnectionReset | ConnectionAborted | UnexpectedEof => "a conexão caiu",
+        TimedOut => "o servidor demorou demais",
+        HostUnreachable | NetworkUnreachable => "não há caminho até o servidor, confira a conexão",
+        _ => "falha de rede",
+    }
+}
+
 /// Erro que não adianta tentar de novo: o player passa para a próxima fonte.
 pub(crate) fn recusa(e: &str) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, e)
@@ -97,8 +118,8 @@ fn erro_http(e: ureq::Error) -> io::Error {
         match e {
             ureq::Error::StatusCode(c) => format!("o servidor respondeu {c}"),
             ureq::Error::Timeout(_) => "o servidor demorou demais".into(),
-            ureq::Error::HostNotFound => "servidor não encontrado".into(),
-            ureq::Error::Io(e) => format!("falha de rede ({})", e.kind()),
+            ureq::Error::HostNotFound => SEM_SERVIDOR.into(),
+            ureq::Error::Io(e) => em_palavras(&e).into(),
             _ => "não foi possível abrir o endereço".into(),
         },
     )
@@ -495,7 +516,15 @@ pub fn juntar(base: &str, rel: &str) -> String {
 
 #[cfg(test)]
 mod testes {
-    use super::juntar;
+    use super::{SEM_SERVIDOR, juntar, texto_curto};
+    use std::time::Duration;
+
+    #[test]
+    fn diz_quando_o_servidor_nao_existe() {
+        // `.invalid` é reservado: nunca existe, com ou sem internet.
+        let e = texto_curto("http://nada.invalid/", Duration::from_secs(10)).unwrap_err();
+        assert_eq!(e.to_string(), SEM_SERVIDOR);
+    }
 
     #[test]
     fn enderecos_relativos() {

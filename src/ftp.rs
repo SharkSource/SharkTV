@@ -1,6 +1,6 @@
 //! Vídeos em servidores FTP e FTPS.
 
-use crate::rede::{Aberta, Faixa, falha, recusa};
+use crate::rede::{Aberta, Faixa, em_palavras, falha, recusa};
 use crate::torrent::decodificar;
 use std::io::{self, Read};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -48,7 +48,7 @@ pub(crate) fn separar(url: &str) -> Option<Endereco> {
 /// Mensagem sem o endereço, que pode levar usuário e senha.
 fn erro(e: FtpError) -> io::Error {
     match e {
-        FtpError::ConnectionError(e) => e,
+        FtpError::ConnectionError(e) => falha(em_palavras(&e)),
         FtpError::UnexpectedResponse(r) if (500..600).contains(&r.status.code()) => {
             recusa(&format!("o servidor FTP recusou o pedido ({})", r.status.code()))
         }
@@ -59,14 +59,17 @@ fn erro(e: FtpError) -> io::Error {
 
 fn conectar(e: &Endereco, porta: u16) -> io::Result<TcpStream> {
     let mut motivo = falha("o servidor FTP não foi encontrado");
-    for a in (e.servidor.as_str(), porta).to_socket_addrs()? {
+    for a in (e.servidor.as_str(), porta)
+        .to_socket_addrs()
+        .map_err(|e| falha(em_palavras(&e)))?
+    {
         match TcpStream::connect_timeout(&a, PRAZO) {
             Ok(c) => {
                 c.set_read_timeout(Some(PRAZO))?;
                 c.set_write_timeout(Some(PRAZO))?;
                 return Ok(c);
             }
-            Err(e) => motivo = e,
+            Err(e) => motivo = falha(em_palavras(&e)),
         }
     }
     Err(motivo)
