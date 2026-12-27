@@ -964,6 +964,11 @@ impl Janela {
                 }
                 (None, false) => "Assistir".to_string(),
             };
+            let rotulo = if self.addons.esperando() {
+                "Procurando vídeos…".to_string()
+            } else {
+                rotulo
+            };
             let acao = Acao::TocarTitulo(episodio, continuar);
             botoes.push(keyed(
                 "assistir",

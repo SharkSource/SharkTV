@@ -54,6 +54,8 @@ pub enum Item {
 
 #[derive(Clone)]
 pub enum Controle {
+    /// Nome e endereço.
+    LegendaDoAddon(String, String),
     Pausar,
     /// Pausado ou não, como pedem as teclas de mídia.
     Pausa(bool),
@@ -148,6 +150,10 @@ pub struct Tocador {
     pub em_uso: usize,
     pub provada: Option<ComponentTimer>,
     pub erro_legenda: Option<String>,
+    /// Do título ou episódio, como os addons conhecem.
+    pub codigo: Option<String>,
+    /// Quantas fontes o player recebeu; as que chegaram depois só tocam se escolhidas.
+    pub entregues: usize,
 }
 
 pub fn tecla(k: VirtualKey) -> Option<Controle> {
@@ -211,8 +217,11 @@ impl Tocador {
     }
 
     /// Dublado ou legendado, conforme a fonte em uso.
-    fn versao(&self, fonte: usize) -> String {
-        self.fontes.get(fonte).and_then(|f| f.nome.clone()).unwrap_or_default()
+    pub fn versao(&self, fonte: usize) -> String {
+        let f = self.fontes.get(fonte).filter(|f| f.addon.is_none());
+        // Tocando a de um addon, continua valendo a escolha feita na página.
+        let f = f.or_else(|| self.fontes.iter().find(|f| f.addon.is_none()));
+        f.and_then(|f| f.nome.clone()).unwrap_or_default()
     }
 
     /// `1080p · fonte 1 de 2`.
@@ -298,6 +307,8 @@ impl Janela {
                 em_uso: 0,
                 provada: None,
                 erro_legenda: None,
+                codigo: None,
+                entregues: 0,
             });
             // Trocar de rádio para vídeo não desliga o timer.
             self.programar_sono(sono, context);
@@ -309,7 +320,7 @@ impl Janela {
         if let Some(t) = &mut self.player {
             t.vez = self.pedidos;
             t.fontes = fontes;
-            t.alvo = None;
+            (t.alvo, t.codigo) = (None, None);
             (t.da_base, t.trechos, t.pulados) = (Vec::new(), Vec::new(), Vec::new());
             (t.marcando, t.nota) = (None, None);
             (t.codigos, t.trecho, t.desde_trecho) = (None, None, None);
@@ -328,7 +339,7 @@ impl Janela {
         self.mostrar_controles(context);
     }
 
-    fn reproduzir(&mut self, primeira: usize, inicio: Tempo) {
+    pub(super) fn reproduzir(&mut self, primeira: usize, inicio: Tempo) {
         let minutos = Tempo::from(self.dados.rever_canal);
         if let Some(t) = &mut self.player {
             t.player.tocar(Pedido {
@@ -339,7 +350,7 @@ impl Janela {
                 canal: matches!(t.item, Item::Canal(_)).then_some(minutos * 60 * SEGUNDO),
             });
             t.estado = t.player.estado();
-            (t.em_uso, t.provada) = (primeira, None);
+            (t.em_uso, t.provada, t.entregues) = (primeira, None, t.fontes.len());
         }
     }
 
@@ -376,7 +387,7 @@ impl Janela {
         }
     }
 
-    pub(super) fn tocar_titulo(&mut self, ep: Option<(u16, u16)>, continuar: bool, context: &ComponentContext<Self>) {
+    pub(super) fn comecar_titulo(&mut self, ep: Option<(u16, u16)>, continuar: bool, context: &ComponentContext<Self>) {
         let Some(d) = &self.detalhe else { return };
         let Some(Ok(conteudo)) = &d.conteudo else { return };
         let (versoes, episodio) = match &**conteudo {
@@ -401,6 +412,7 @@ impl Janela {
                 })
             })
             .collect();
+        let (fontes, codigo) = self.com_addons(fontes, v.nome, episodio);
         let parou = self
             .dados
             .progresso(d.capa.tipo, &d.capa.nome)
@@ -410,6 +422,9 @@ impl Janela {
         capa.imagem = capa.imagem.or_else(|| self.fichas.capa(capa.tipo, &capa.nome));
         let item = Item::Titulo { capa, episodio, fontes };
         self.tocar(item, Tempo::from(parou) * SEGUNDO, context);
+        if let Some(t) = &mut self.player {
+            t.codigo = codigo;
+        }
     }
 
     pub(super) fn fechar_player(&mut self) {
@@ -676,6 +691,7 @@ impl Janela {
             Controle::ApagarMarca => self.apagar_abertura(context),
             Controle::PularTrecho => self.pular_trecho(context),
             Controle::AbrirLegenda => self.abrir_legenda(context),
+            Controle::LegendaDoAddon(nome, url) => self.baixar_legenda(nome, url, context),
             Controle::FecharErro => t.erro_legenda = None,
             Controle::AtrasarLegenda(n) => {
                 if t.estado.legenda.is_none() {
@@ -805,6 +821,7 @@ impl Janela {
         itens.push(MenuItem::separator("linha"));
         itens.push(MenuItem::item(acoes.len(), marcada("Abrir arquivo…", false)));
         acoes.push(Controle::AbrirLegenda);
+        itens.extend(self.submenu_dos_addons(&mut acoes));
         if t.estado.legenda.is_some() {
             let s = format!("{:+.1} s", segundos(t.estado.atraso)).replace('.', ",");
             let nome = format!("Sincronia: {}", if t.estado.atraso == 0 { "normal" } else { &s });

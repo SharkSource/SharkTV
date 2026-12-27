@@ -1,5 +1,6 @@
 //! Arquivos do app em `%APPDATA%\SharkTV`, cifrados para o usuário do Windows (DPAPI).
 
+use crate::addons::Addon;
 use crate::formato::acervo::TipoTitulo;
 use crate::formato::{Fonte, normalizar};
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,7 @@ pub struct Progresso {
 #[serde(default)]
 pub struct Dados {
     pub listas: Vec<Lista>,
+    pub addons: Vec<Addon>,
     pub favoritos: Vec<Favorito>,
     pub continuar: Vec<Progresso>,
     pub ultimo_canal: Option<String>,
@@ -190,6 +192,7 @@ impl Default for Dados {
     fn default() -> Self {
         Self {
             listas: Vec::new(),
+            addons: Vec::new(),
             favoritos: Vec::new(),
             continuar: Vec::new(),
             ultimo_canal: None,
@@ -432,6 +435,11 @@ impl Dados {
         for l in c.dados.listas {
             if !self.listas.contains(&l) {
                 self.listas.push(l);
+            }
+        }
+        for a in c.dados.addons {
+            if !self.addons.iter().any(|x| x.url == a.url) {
+                self.addons.push(a);
             }
         }
         for f in c.dados.favoritos {

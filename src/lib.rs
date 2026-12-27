@@ -1,3 +1,4 @@
+pub mod addons;
 pub mod atualizacao;
 pub mod biblioteca;
 pub mod dados;

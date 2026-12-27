@@ -47,7 +47,7 @@ fn eh_link(t: &str) -> bool {
 }
 
 /// Só o servidor: o resto do link pode ter usuário e senha.
-fn servidor(url: &str) -> &str {
+pub fn servidor(url: &str) -> &str {
     let depois = url.split("://").nth(1).unwrap_or(url);
     let s = depois.split(['/', '?']).next().unwrap_or(depois);
     s.rsplit('@').next().unwrap_or(s)
@@ -408,6 +408,8 @@ impl Janela {
                 ),
             ));
         }
+        v.push(keyed("addons", grupo("Addons")));
+        v.extend(self.ajustes_dos_addons(&c, e));
         v.push(keyed("reproducao", grupo("Reprodução")));
         let atual = ALTURAS
             .iter()
@@ -557,7 +559,7 @@ impl Janela {
             "exportar",
             opcao(
                 "Exportar e importar",
-                "Favoritos, histórico, vistos e listas em um arquivo. Ele não é cifrado e pode conter o usuário e a senha das suas listas: guarde-o em lugar seguro. Importar soma ao que já existe.",
+                "Favoritos, histórico, vistos, listas e addons em um arquivo. Ele não é cifrado e pode conter o usuário e a senha das suas listas e os links dos addons: guarde-o em lugar seguro. Importar soma ao que já existe.",
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)

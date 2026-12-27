@@ -7,7 +7,7 @@
 Canais, filmes, séries e rádios das suas listas, em um app leve para Windows. Tudo em Rust, com
 WinUI 3 e player próprio.
 
-**O SharkTV não traz, não indica e não hospeda nenhuma lista.** Você adiciona as suas, e é
+**O SharkTV não traz, não indica e não hospeda nenhuma lista nem addon.** Você adiciona as suas, e é
 responsável por ter direito ao que elas oferecem.
 
 **[Baixar a versão mais recente](https://github.com/SharkSource/SharkTV/releases/latest)**
@@ -31,6 +31,18 @@ Windows pode exibir um aviso na primeira vez. As somas SHA-256 acompanham cada v
 
 Fontes com proteção (DRM) ou que só tocam em um player da web não são abertas.
 
+## Addons do Stremio
+
+Em *Ajustes*, cole o link do addon, o que termina em `manifest.json`. O app confere o que ele oferece e mostra
+tudo no próprio visual:
+
+- **Vídeos**: os links diretos entram no menu *Trocar de fonte* junto com os da sua lista. Dublado ou
+  legendado, como você escolheu, vale primeiro; depois, a maior qualidade até o limite dos *Ajustes*.
+- **Legendas**: aparecem no menu de legendas, com o português na frente, e só ligam quando você escolhe.
+
+Links do YouTube e os que só abrem em um site são ignorados, e os catálogos de filmes e séries dos addons
+não são usados. O vídeo espera no máximo cinco segundos pelos addons; o que chegar depois entra no menu.
+
 ## O que faz
 
 - **Ao vivo**: canais por categoria e guia de programação em grade. Dá para pausar e voltar até uma hora
@@ -47,6 +59,7 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 - **Para você**: títulos das suas listas parecidos com o que você assistiu.
 - **Continuar assistindo**, favoritos e episódios vistos. Versões repetidas do mesmo título aparecem uma
   vez só, com as fontes somadas.
+- **Addons do Stremio** para vídeos e legendas.
 - **Player**: decodificação pela placa de vídeo, legendas com tamanho e cor, velocidade de 0,5x a 2x,
   troca de áudio e de fonte, preencher a tela e teclas de mídia do Windows. A fonte que funcionou é
   lembrada, e as que falham são puladas.
@@ -102,9 +115,11 @@ quando o canal fecha; isso pode ser desligado em *Ajustes*. As gravações são 
 
 O app fala apenas com os servidores das suas listas e, para
 notas, sinopses, elenco e placares, com IMDb, Wikidata, TMDB e ESPN. Ao tocar um episódio, consulta o
-TheIntroDB e o IntroDB pelo número da série. Para saber se há versão nova, consulta o
+TheIntroDB e o IntroDB pelo número da série. Cada addon ligado recebe o código dos títulos que você abre e
+que ele diz atender. Com algum ligado, o nome do título também pode ser procurado no catálogo público do
+Stremio, para achar esse código. Para saber se há versão nova, consulta o
 GitHub ao abrir e uma vez por dia, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
-pode conter o usuário e a senha das suas listas.
+pode conter o usuário e a senha das suas listas e os links dos seus addons.
 
 ## Compilar
 

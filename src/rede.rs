@@ -12,6 +12,7 @@ use ureq::{Agent, Body, ResponseExt};
 
 const AGENTE: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SharkTV/0.1";
 const LIMITE_TEXTO: u64 = 200 * 1024 * 1024;
+const LIMITE_CURTO: u64 = 8 * 1024 * 1024;
 
 static CLIENTE: LazyLock<Agent> = LazyLock::new(|| {
     Agent::config_builder()
@@ -124,6 +125,9 @@ fn pedir(fonte: &Fonte, faixa: Option<(u64, Option<u64>)>, crua: bool) -> io::Re
     if let Some(a) = &fonte.agente {
         p = p.header("User-Agent", a);
     }
+    for (n, v) in &fonte.cabecalhos {
+        p = p.header(n, v);
+    }
     if crua {
         p = p.header("Accept-Encoding", "identity");
     }
@@ -132,6 +136,18 @@ fn pedir(fonte: &Fonte, faixa: Option<(u64, Option<u64>)>, crua: bool) -> io::Re
         p = p.header("Range", format!("bytes={de}-{ate}"));
     }
     p.call().map_err(erro_http)
+}
+
+/// Resposta pequena, com prazo para chegar inteira.
+pub fn bytes_curtos(url: &str, prazo: Duration) -> io::Result<Vec<u8>> {
+    let p = CLIENTE.get(url).config().timeout_global(Some(prazo)).build();
+    let r = p.call().map_err(erro_http)?;
+    let b = r.into_body().into_with_config().limit(LIMITE_CURTO).read_to_vec();
+    b.map_err(erro_http)
+}
+
+pub fn texto_curto(url: &str, prazo: Duration) -> io::Result<String> {
+    String::from_utf8(bytes_curtos(url, prazo)?).map_err(|_| falha("a resposta não é um texto"))
 }
 
 pub fn texto(url: &str) -> io::Result<String> {

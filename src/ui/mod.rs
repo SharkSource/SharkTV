@@ -1,5 +1,6 @@
 //! A janela: guarda o estado, recebe as ações e escolhe o que mostrar.
 
+mod addons;
 mod ajustes;
 mod apoio;
 mod cartoes;
@@ -15,10 +16,12 @@ use crate::aviso;
 use crate::bandeja::{self, Pedido};
 use crate::midia::{Botao, Midia};
 use crate::sistema::{self, Arquivo};
+use addons::Addons;
 use ajustes::Formulario;
 use apoio::Dormir;
 use cartoes::Capa;
 use gravacoes::Gravado;
+use nucleo::addons::{Addon, Resposta};
 use nucleo::atualizacao::{self, Nova};
 use nucleo::biblioteca::{self, Conteudo, Parte, Titulo};
 use nucleo::dados::{AoFechar, Dados, Favorito, Legenda, Lista, Marcado};
@@ -199,6 +202,10 @@ pub enum Acao {
     LimparHistorico,
     Legenda(Legenda),
     ChaveTmdb(String),
+    LinkDoAddon(String),
+    AdicionarAddon,
+    LigarAddon(usize, bool),
+    RemoverAddon(usize),
     GuardarChave,
     Exportar,
     Importar,
@@ -227,6 +234,12 @@ pub enum Message {
     Conteudo(u32, std::result::Result<Arc<Conteudo>, String>),
     Arquivo(Option<PathBuf>),
     Info(u32, Info),
+    /// Não vem mais nada sobre o título.
+    InfoCompleta(u32),
+    /// Código do título ou episódio e o que um addon tem para ele.
+    DoAddon(String, Resposta),
+    PrazoDosAddons,
+    AddonLido(std::result::Result<Addon, String>),
     /// Obras da pessoa, ou nada quando o TMDB não respondeu.
     Obras(u32, Option<Vec<Obra>>),
     Placares(Vec<Jogo>),
@@ -311,6 +324,8 @@ pub struct Detalhe {
     info: Info,
     /// O TMDB já respondeu, ou não há chave para perguntar.
     respondido: bool,
+    /// Não vem mais nada em `info`.
+    completo: bool,
     /// Da lista do usuário.
     colecao: Vec<Capa>,
     parecidos: Vec<Capa>,
@@ -472,6 +487,7 @@ pub struct Janela {
     guia_inicio: i64,
     eventos: Eventos,
     formulario: Formulario,
+    addons: Addons,
     /// Formulário de lista à vista, mesmo com listas já cadastradas.
     adicionando: bool,
     chave: String,
@@ -561,6 +577,7 @@ impl Component for Janela {
             formulario: Formulario::default(),
             adicionando: false,
             chave: String::new(),
+            addons: Addons::default(),
             para_voce: Vec::new(),
             semeado: None,
             sugerindo: 0,
@@ -689,6 +706,7 @@ impl Component for Janela {
                     }
                 }
                 self.buscar_episodios(id, context);
+                self.preparar_addons(context);
             }
             Message::Arquivo(c) => {
                 if let Some(c) = c {
@@ -707,7 +725,17 @@ impl Component for Janela {
                 }
                 self.buscar_episodios(id, context);
                 self.buscar_trechos(context);
+                self.preparar_addons(context);
             }
+            Message::InfoCompleta(id) => {
+                if let Some(d) = achar_detalhe(&mut self.detalhe, &mut self.passos, id) {
+                    d.completo = true;
+                }
+                self.preparar_addons(context);
+            }
+            Message::DoAddon(id, r) => self.addon_respondeu(id, r, context),
+            Message::PrazoDosAddons => self.parar_de_esperar(context),
+            Message::AddonLido(r) => self.addon_lido(r),
             Message::Obras(id, o) => {
                 let antes = self.passos.iter_mut().filter_map(|p| match p {
                     Passo::Artista(a) => Some(a),
@@ -1173,6 +1201,14 @@ impl Janela {
             Acao::Pagina(url) => sistema::abrir_pagina(&url),
             Acao::Legenda(l) => self.mudar_dados(|d| d.legenda = l),
             Acao::ChaveTmdb(t) => self.chave = t,
+            Acao::LinkDoAddon(t) => {
+                if t != self.addons.link {
+                    (self.addons.link, self.addons.erro) = (t, None);
+                }
+            }
+            Acao::AdicionarAddon => self.ler_addon(context),
+            Acao::LigarAddon(i, sim) => self.ligar_addon(i, sim),
+            Acao::RemoverAddon(i) => self.remover_addon(i),
             Acao::GuardarChave => {
                 let chave = self.chave.trim().to_string();
                 self.recado(
@@ -1727,6 +1763,7 @@ impl Janela {
             retomar: false,
             info: Info::default(),
             respondido: self.dados.chave_tmdb.is_empty(),
+            completo: false,
             colecao: Vec::new(),
             parecidos: Vec::new(),
             sobre: HashMap::new(),
@@ -1736,12 +1773,13 @@ impl Janela {
             nome: d.capa.nome.clone(),
             ano: t.as_ref().map(|t| t.ano.to_string()).unwrap_or_default(),
             serie: tipo.eh_serie(),
+            pelo_stremio: self.addons_ligados().next().is_some(),
         };
         let chave = self.dados.chave_tmdb.clone();
         let envio = context.completion();
         context.spawn_background(move |_| {
             notas::buscar(&procurado, &chave, |i| _ = envio.clone().complete(Message::Info(id, i)));
-            Message::Nada
+            Message::InfoCompleta(id)
         });
         match t {
             Some(t) => {
