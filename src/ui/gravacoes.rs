@@ -17,6 +17,8 @@ use windows_reactor::*;
 const ANTES: i64 = 60;
 /// Programas ao vivo costumam passar do horário.
 const DEPOIS: i64 = 180;
+/// Por quanto tempo o lembrete fica na janela.
+const LEMBRETE: Duration = Duration::from_secs(120);
 /// Quanto dura um jogo, com intervalo e acréscimos.
 pub const JOGO: i64 = 2 * 3600 + 900;
 
@@ -223,8 +225,13 @@ impl Janela {
     pub(super) fn marcar(&mut self, m: Marcado, context: &ComponentContext<Self>) {
         self.recado(if m.gravar {
             format!("{} será gravado. O SharkTV precisa estar aberto na hora.", m.nome)
-        } else {
+        } else if aviso::ligado() {
             format!("O Windows avisa quando {} for começar, com o SharkTV aberto.", m.nome)
+        } else {
+            format!(
+                "As notificações do Windows estão desligadas: o aviso de {} aparece aqui, no SharkTV.",
+                m.nome
+            )
         });
         self.mudar_dados(|d| d.marcar(m));
         self.conferir_marcados(context);
@@ -264,8 +271,10 @@ impl Janela {
                     format!("Já começou em {}", m.canal)
                 };
                 let clicou = move || _ = envio.clone().complete(Message::DoAviso(canal.clone()));
-                if aviso::mostrar(&m.nome, &detalhe, Some("Assistir"), clicou).is_err() {
-                    self.recado(format!("{}: {detalhe}.", m.nome));
+                if !aviso::ligado() || aviso::mostrar(&m.nome, &detalhe, Some("Assistir"), clicou).is_err() {
+                    self.lembrete = Some((m, detalhe));
+                    self._lembrete = Some(context.set_timeout(LEMBRETE, Message::Acao(Acao::FecharLembrete)));
+                    sistema::piscar(self.janela);
                 }
             }
         }
@@ -274,6 +283,58 @@ impl Janela {
             let s = Duration::from_secs(s.clamp(5, 3600) as u64);
             context.set_timeout(s, Message::Marcados)
         });
+    }
+
+    /// O lembrete na própria janela, por cima até do vídeo.
+    pub(super) fn cartao_do_lembrete(&self, e: &Enviar) -> Option<Border> {
+        let (m, detalhe) = self.lembrete.as_ref()?;
+        let ver = Acao::Assistir(m.canal.clone());
+        Some(
+            Border::new()
+                .background(Color::argb(0xf2, 0x1c, 0x1c, 0x1c))
+                .corner_radius(CANTO)
+                .margin(Thickness::new(24.0, 16.0, 24.0, 0.0))
+                .padding(Thickness::xy(16.0, 12.0))
+                .max_width(560.0)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Top)
+                .content(
+                    Grid::new()
+                        .column_spacing(16.0)
+                        .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                        .children((
+                            icone(glifo::SINO, 20.0).foreground(BRANCO),
+                            StackPanel::new()
+                                .grid_column(1)
+                                .spacing(2.0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .children((
+                                    linha(&m.nome, CORPO)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .foreground(BRANCO),
+                                    linha(detalhe, LEGENDA).foreground(Color::rgb(0xe0, 0xe0, 0xe0)),
+                                )),
+                            StackPanel::new()
+                                .grid_column(2)
+                                .orientation(Orientation::Horizontal)
+                                .spacing(8.0)
+                                .children((
+                                    Button::new()
+                                        .style(ButtonStyle::Accent)
+                                        .on_click(ao(e, ver))
+                                        .content("Assistir"),
+                                    Button::new()
+                                        .style(ButtonStyle::Subtle)
+                                        .width(36.0)
+                                        .height(32.0)
+                                        .padding(0.0)
+                                        .automation_name("Fechar o lembrete")
+                                        .on_click(ao(e, Acao::FecharLembrete))
+                                        .content(icone(glifo::FECHAR, 14.0).foreground(BRANCO)),
+                                )),
+                        )),
+                ),
+        )
     }
 
     /// Como `Gravando 12:30 · 340 MB`.

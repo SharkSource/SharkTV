@@ -13,7 +13,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     DefSubclassProc, FOLDERID_Videos, FileOpenDialog, FileSaveDialog, IFileDialog, KF_FLAG_DEFAULT,
@@ -55,6 +55,8 @@ thread_local! {
 
 const VIGIA: usize = 1;
 const VIGIA_MENOR: usize = 2;
+/// Temporizador que move a janelinha com o mouse.
+const ARRASTE: usize = 0x5ACC;
 /// Janelinha, em pontos.
 const MENOR: (i32, i32) = (480, 270);
 const MINIMA: (i32, i32) = (256, 144);
@@ -84,6 +86,10 @@ unsafe extern "system" fn vigiar_menor(h: HWND, m: u32, w: WPARAM, l: LPARAM, _:
     // SAFETY: chamada pelo Windows na thread da janela; nas duas mensagens tratadas, `l` aponta para a
     // estrutura de cada uma, que começa pelo retângulo em WM_NCCALCSIZE.
     unsafe {
+        if m == WM_TIMER && w.0 == ARRASTE {
+            arrastar(h);
+            return LRESULT(0);
+        }
         let topo = (m == WM_NCCALCSIZE && l.0 != 0).then(|| (*(l.0 as *const RECT)).top);
         let r = DefSubclassProc(h, m, w, l);
         if let Some(t) = topo {
@@ -183,26 +189,39 @@ pub fn janelinha(janela: isize, sim: bool) {
     }
 }
 
-/// O botão do mouse desceu sobre a janelinha.
+/// O botão do mouse desceu sobre a janelinha: ela segue o ponteiro até ele soltar.
 pub fn pegar(janela: isize) {
+    let h = HWND(janela as *mut c_void);
     let (mut p, mut r) = (POINT::default(), RECT::default());
-    // SAFETY: as estruturas vivem durante as chamadas.
-    let ok = unsafe { GetCursorPos(&mut p).is_ok() && GetWindowRect(HWND(janela as _), &mut r).is_ok() };
-    PEGOU.set(ok.then_some((p, r)));
+    // SAFETY: as estruturas vivem durante as chamadas, e a janela é a do próprio app.
+    unsafe {
+        if GetCursorPos(&mut p).is_ok() && GetWindowRect(h, &mut r).is_ok() {
+            PEGOU.set(Some((p, r)));
+            SetTimer(Some(h), ARRASTE, 10, None);
+        }
+    }
 }
 
-/// Leva a janelinha junto com o ponteiro enquanto o botão está apertado.
-pub fn arrastar(janela: isize) {
-    let Some((de, r)) = PEGOU.get() else { return };
+fn arrastar(h: HWND) {
     let mut p = POINT::default();
     // SAFETY: só consulta o mouse e muda a posição da janela do próprio app.
     unsafe {
-        if GetAsyncKeyState(i32::from(VK_LBUTTON.0)) >= 0 || GetCursorPos(&mut p).is_err() {
+        // Para canhotos, o botão principal pode ser o direito.
+        let apertado = [VK_LBUTTON, VK_RBUTTON]
+            .iter()
+            .any(|b| GetAsyncKeyState(i32::from(b.0)) < 0)
+            && GetCursorPos(&mut p).is_ok();
+        let Some((de, r)) = PEGOU.get().filter(|_| apertado) else {
             PEGOU.set(None);
+            _ = KillTimer(Some(h), ARRASTE);
+            return;
+        };
+        // Um clique parado ou um pouco tremido não move.
+        if (p.x - de.x).abs() + (p.y - de.y).abs() < 4 {
             return;
         }
         _ = SetWindowPos(
-            HWND(janela as _),
+            h,
             None,
             r.left + p.x - de.x,
             r.top + p.y - de.y,
@@ -223,6 +242,18 @@ pub fn trazer(janela: isize) {
         }
         _ = SetForegroundWindow(h);
     }
+}
+
+/// Pisca o botão na barra de tarefas até o usuário abrir a janela.
+pub fn piscar(janela: isize) {
+    let f = FLASHWINFO {
+        cbSize: size_of::<FLASHWINFO>() as u32,
+        hwnd: HWND(janela as _),
+        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+        ..Default::default()
+    };
+    // SAFETY: a estrutura vive durante a chamada.
+    unsafe { _ = FlashWindowEx(&f) };
 }
 
 /// Só na thread da janela. Guarda a posição para voltar igual.

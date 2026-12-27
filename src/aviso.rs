@@ -3,7 +3,7 @@
 use crate::sistema;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::UI::Notifications::{NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
 use windows_core::{HSTRING, IInspectable, Interface, Ref, Result, w};
 
@@ -60,6 +60,19 @@ fn texto(titulo: &str, detalhe: &str, botao: Option<&str>) -> String {
     )
 }
 
+fn mensageiro() -> Result<ToastNotifier> {
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NOME))
+}
+
+/// O usuário pode ter desligado as notificações, de todos os apps ou só deste.
+pub fn ligado() -> bool {
+    // Um app que nunca mostrou nada ainda não tem configuração própria, e isso não é estar desligado.
+    apresentar();
+    mensageiro()
+        .and_then(|m| m.Setting())
+        .is_ok_and(|s| s == NotificationSetting::Enabled)
+}
+
 /// `ao` é chamado de outra thread se o usuário clicar.
 pub fn mostrar(titulo: &str, detalhe: &str, botao: Option<&str>, ao: impl Fn() + Send + Sync + 'static) -> Result<()> {
     apresentar();
@@ -72,7 +85,7 @@ pub fn mostrar(titulo: &str, detalhe: &str, botao: Option<&str>, ao: impl Fn() +
             Ok(())
         },
     ))?;
-    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NOME))?.Show(&t)?;
+    mensageiro()?.Show(&t)?;
     // O Windows só devolve o clique enquanto o aviso existir aqui.
     std::mem::forget(t.cast::<IInspectable>()?);
     Ok(())

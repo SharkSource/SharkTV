@@ -166,6 +166,7 @@ pub enum Acao {
     Marcar(Marcado),
     /// Canal e começo do programa.
     Desmarcar(String, i64),
+    FecharLembrete,
     PararGravacao(u32),
     AbrirGravado(PathBuf),
     PastaDeGravacoes,
@@ -481,6 +482,9 @@ pub struct Janela {
     gravados: Vec<Gravado>,
     _gravacoes: Option<ComponentTimer>,
     _marcados: Option<ComponentTimer>,
+    /// À vista, com o texto da hora e do canal.
+    lembrete: Option<(Marcado, String)>,
+    _lembrete: Option<ComponentTimer>,
     dormir: Option<Dormir>,
     _dormir: Option<ComponentTimer>,
     /// Fontes que falharam há pouco.
@@ -561,6 +565,8 @@ impl Component for Janela {
             gravados: Vec::new(),
             _gravacoes: None,
             _marcados: None,
+            lembrete: None,
+            _lembrete: None,
             dormir: None,
             _dormir: None,
             falhas: HashMap::new(),
@@ -816,6 +822,9 @@ impl Component for Janela {
                 camadas.push(keyed("radio", self.barra_da_radio(t, &e).grid_row(2)));
             }
         }
+        if let Some(l) = self.cartao_do_lembrete(&e) {
+            camadas.push(keyed("lembrete", l.grid_row(1)));
+        }
         let com_video = video.is_some();
         let pode_voltar = self.pode_voltar();
         Border::new()
@@ -1066,6 +1075,9 @@ impl Janela {
             Acao::Esquecer(tipo, nome) => self.mudar_dados(|d| d.esquecer(tipo, &nome)),
             Acao::Assistir(nome) => {
                 if let Some(c) = self.canais.iter().find(|c| c.nome == nome).cloned() {
+                    if self.lembrete.as_ref().is_some_and(|l| l.0.canal == nome) {
+                        self.lembrete = None;
+                    }
                     self.mudar_dados(|d| d.marcar_canal(&nome));
                     self.tocar(Item::Canal(c), 0, context);
                 }
@@ -1118,6 +1130,7 @@ impl Janela {
                 self.mudar_dados(|d| d.desmarcar(&canal, inicio));
                 self.conferir_marcados(context);
             }
+            Acao::FecharLembrete => self.lembrete = None,
             Acao::PararGravacao(id) => self.parar_gravacao(id),
             Acao::AbrirGravado(c) => self.abrir_gravado(c, context),
             Acao::PastaDeGravacoes => sistema::abrir_pasta(&sistema::pasta_de_gravacoes()),

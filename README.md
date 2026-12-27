@@ -36,8 +36,9 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 - **Ao vivo**: canais por categoria e guia de programação em grade. Dá para pausar e voltar até uma hora
   do que já passou.
 - **Gravação** de canais, na hora ou marcada pelo guia, em arquivos `.mkv` na pasta *Vídeos\SharkTV*.
-- **Lembretes**: o Windows avisa quando um programa do guia ou um jogo marcado vai começar. Avisos e
-  gravações marcadas dependem do SharkTV aberto na hora.
+- **Lembretes**: o Windows avisa quando um programa do guia ou um jogo marcado vai começar. Com as
+  notificações do Windows desligadas, o aviso aparece no próprio app. Avisos e gravações marcadas
+  dependem do SharkTV aberto na hora.
 - **Filmes e séries**: animes, doramas, novelas e infantil em abas próprias; filtros de gênero, ano e
   nota; ordem por popularidade, nome, ano ou nota; nota do IMDb, classificação e país na página de cada título.
 - **Eventos**: jogos do dia por horário, com placar e o canal da sua lista que passa cada um.

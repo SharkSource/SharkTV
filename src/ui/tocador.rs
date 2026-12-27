@@ -697,13 +697,9 @@ impl Janela {
             "toque",
             Border::new()
                 .background(Color::argb(1, 0, 0, 0))
-                .capture_pointer_on_press(t.pequena)
-                .on_pointer_pressed({
-                    let (janela, pequena) = (self.janela, t.pequena);
-                    move |p: PointerEventInfo| {
-                        if pequena && p.is_left_button_pressed {
-                            sistema::pegar(janela);
-                        }
+                .on_pointer_pressed(move |p: PointerEventInfo| {
+                    if pequena && p.is_left_button_pressed {
+                        sistema::pegar(janela);
                     }
                 })
                 .on_double_tapped(ao(&e, Acao::Player(Controle::Cheia))),
@@ -731,9 +727,6 @@ impl Janela {
         Border::new()
             .background(PRETO)
             .on_pointer_moved(move |p: PointerEventInfo| {
-                if pequena {
-                    sistema::arrastar(janela);
-                }
                 // Mudanças na tela também geram este aviso, com o ponteiro parado.
                 let (quando, x, y) = ultimo.get();
                 let andou = (p.x - x).abs() + (p.y - y).abs() > 1.0;
