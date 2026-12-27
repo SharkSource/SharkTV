@@ -10,6 +10,7 @@ use super::tela::{Quadro, Tela};
 use super::{Demux, Pacote, SEGUNDO, Tempo, Trilha, fonte};
 use crate::formato::Fonte;
 use crate::imagens;
+use crate::torrent;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -156,7 +157,8 @@ impl Player {
 
     /// Toca a primeira fonte que funcionar, a partir de `inicio`.
     pub fn tocar(&mut self, p: Pedido) {
-        self.parar();
+        self.soltar();
+        torrent::permitir(p.fontes.iter().map(|f| f.url.clone()));
         let n = Arc::new(Nucleo {
             parar: Arc::default(),
             interno: Mutex::new(Interno {
@@ -188,6 +190,11 @@ impl Player {
 
     /// Não espera as threads: elas percebem a marca e saem sozinhas.
     pub fn parar(&mut self) {
+        self.soltar();
+        torrent::permitir(std::iter::empty());
+    }
+
+    fn soltar(&mut self) {
         if let Some(n) = self.atual.take() {
             n.parar.store(true, Relaxed);
             // Libera já a memória das filas.
@@ -683,6 +690,10 @@ fn rede(n: &Nucleo, pedido: &Pedido) {
                 i.quadros
             });
             let comeco = Instant::now();
+            if !n.vivo() {
+                return;
+            }
+            torrent::ficou(&fontes[qual].url);
             let aberta = match canal {
                 Some(guardar) => sintonizar(&fontes[qual], altura, guardar, true, Arc::clone(&n.parar)),
                 None => fonte::abrir(&fontes[qual], altura),

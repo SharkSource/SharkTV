@@ -9,8 +9,9 @@ use crate::sistema;
 use nucleo::biblioteca::Conteudo;
 use nucleo::dados::{Favorito, Grupo, Legenda, Progresso};
 use nucleo::formato::catalogo::Radio;
-use nucleo::formato::{Canal, Fonte};
+use nucleo::formato::{Canal, Fonte, qualidade};
 use nucleo::player::{Estado, Fase, Pedido, Player, SEGUNDO, Tela, Tempo};
+use nucleo::torrent::eh_torrent;
 use nucleo::trechos::Trecho;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -54,6 +55,8 @@ pub enum Item {
 
 #[derive(Clone)]
 pub enum Controle {
+    /// Resposta à pergunta sobre torrents.
+    Torrent(bool),
     /// Nome e endereço.
     LegendaDoAddon(String, String),
     Pausar,
@@ -150,6 +153,9 @@ pub struct Tocador {
     pub em_uso: usize,
     pub provada: Option<ComponentTimer>,
     pub erro_legenda: Option<String>,
+    /// Fonte por torrent que espera o aceite do usuário, e de onde ela começa.
+    pub pergunta: Option<(usize, Tempo)>,
+    pub recusou: bool,
     /// Do título ou episódio, como os addons conhecem.
     pub codigo: Option<String>,
     /// Quantas fontes o player recebeu; as que chegaram depois só tocam se escolhidas.
@@ -188,15 +194,8 @@ pub fn do_botao(b: Botao) -> Controle {
     }
 }
 
-/// `1080p` pela largura ou altura, porque filmes largos vêm sem as faixas pretas.
 fn resolucao((l, a): (u32, u32)) -> Option<String> {
-    let (l, a) = (l.max(a), l.min(a));
-    let linhas = a.max(l * 9 / 16);
-    let perto = |p: &u32| linhas.abs_diff(*p) * 20 <= *p;
-    let n = [240, 360, 480, 576, 720, 1080, 1440, 2160]
-        .into_iter()
-        .find(perto)
-        .unwrap_or(linhas);
+    let n = qualidade(l, a);
     (n > 0).then(|| format!("{n}p"))
 }
 
@@ -308,6 +307,8 @@ impl Janela {
                 provada: None,
                 erro_legenda: None,
                 codigo: None,
+                pergunta: None,
+                recusou: false,
                 entregues: 0,
             });
             // Trocar de rádio para vídeo não desliga o timer.
@@ -320,7 +321,7 @@ impl Janela {
         if let Some(t) = &mut self.player {
             t.vez = self.pedidos;
             t.fontes = fontes;
-            (t.alvo, t.codigo) = (None, None);
+            (t.alvo, t.codigo, t.recusou) = (None, None, false);
             (t.da_base, t.trechos, t.pulados) = (Vec::new(), Vec::new(), Vec::new());
             (t.marcando, t.nota) = (None, None);
             (t.codigos, t.trecho, t.desde_trecho) = (None, None, None);
@@ -341,9 +342,23 @@ impl Janela {
 
     pub(super) fn reproduzir(&mut self, primeira: usize, inicio: Tempo) {
         let minutos = Tempo::from(self.dados.rever_canal);
+        let aceitou = self.dados.usar_torrent;
         if let Some(t) = &mut self.player {
+            t.pergunta = None;
+            if !aceitou && t.fontes.get(primeira).is_some_and(|f| eh_torrent(&f.url)) {
+                t.player.parar();
+                t.estado = t.player.estado();
+                t.pergunta = Some((primeira, inicio));
+                (t.em_uso, t.provada, t.entregues) = (primeira, None, 0);
+                return;
+            }
+            // Sem o aceite, um torrent não entra nem como reserva; o lugar dele fica vazio.
+            let fontes = t.fontes.iter().map(|f| match eh_torrent(&f.url) && !aceitou {
+                true => Fonte::default(),
+                false => f.clone(),
+            });
             t.player.tocar(Pedido {
-                fontes: t.fontes.clone(),
+                fontes: fontes.collect(),
                 primeira,
                 inicio,
                 altura_maxima: self.dados.altura_maxima,
@@ -485,6 +500,9 @@ impl Janela {
             return;
         }
         self.acertar_trecho(context);
+        if fase == Fase::Erro {
+            self.sobrou_torrent();
+        }
         match fase {
             Fase::Fim => self.episodio_acabou(context),
             _ => self.mostrar_controles(context),
@@ -651,6 +669,11 @@ impl Janela {
                 return;
             }
             Controle::Audio(id) => t.player.escolher_audio(id),
+            Controle::Torrent(sim) => return self.responder_torrent(sim),
+            Controle::Fonte(i) if !self.dados.usar_torrent && t.fontes.get(i).is_some_and(|f| eh_torrent(&f.url)) => {
+                t.pergunta = Some((i, t.estado.duracao.map_or(0, |_| t.player.estado().posicao)));
+                t.player.pausar(true);
+            }
             Controle::Fonte(_) | Controle::Repetir => {
                 let inicio = t.estado.duracao.map_or(0, |_| t.player.estado().posicao);
                 let i = if let Controle::Fonte(i) = c { i } else { 0 };
@@ -860,14 +883,26 @@ impl Janela {
 
     /// Espera ou erro, no centro do vídeo.
     fn meio(&self, t: &Tocador, e: &Enviar) -> Option<View> {
+        if t.pergunta.is_some() {
+            return Some(Self::pergunta_do_torrent(e));
+        }
         let v: View = match t.estado.fase {
             Fase::Fim => self.cartao_do_proximo(t, e)?,
-            Fase::Abrindo | Fase::Carregando => ProgressRing::new()
-                .is_active(true)
-                .width(48.0)
-                .height(48.0)
-                .automation_name("Carregando")
-                .into(),
+            Fase::Abrindo | Fase::Carregando => {
+                let mut v = vec![keyed(
+                    "anel",
+                    ProgressRing::new()
+                        .is_active(true)
+                        .width(48.0)
+                        .height(48.0)
+                        .automation_name("Carregando"),
+                )];
+                if let Some(s) = nucleo::torrent::situacao() {
+                    let s = texto(s, CORPO).foreground(BRANCO);
+                    v.push(keyed("situacao", s.horizontal_alignment(HorizontalAlignment::Center)));
+                }
+                StackPanel::new().spacing(14.0).keyed_children(v).into()
+            }
             Fase::Erro => StackPanel::new()
                 .spacing(14.0)
                 .max_width(460.0)
@@ -1380,6 +1415,11 @@ mod testes {
         assert_eq!(r(720, 480), "480p");
         assert_eq!(r(1080, 1920), "1080p");
         assert_eq!(r(3840, 2160), "2160p");
+        assert_eq!(r(1920, 1088), "1080p");
+        assert_eq!(r(2560, 1080), "1440p");
+        assert_eq!(r(3440, 1440), "1440p");
+        assert_eq!(r(3840, 1600), "2160p");
+        assert_eq!(r(7680, 4320), "4320p");
         assert_eq!(resolucao((0, 0)), None);
     }
 }

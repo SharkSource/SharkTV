@@ -26,6 +26,17 @@ matroska-demuxer = "0.7"
 # Som Dolby, que o Windows atual não decodifica; veja vendor/oxideav-ac3/MUDANCAS.md
 oxideav-ac3 = { path = "vendor/oxideav-ac3" }
 oxideav-core = "0.1"
+# Som de Blu-ray
+oxideav-dts = { version = "0.0.4", default-features = false }
+truehd = "0.9"
+# Vídeos por torrent, dos addons
+librqbit = { version = "9.1", default-features = false }
+# Só para escolher a segurança e as somas do próprio Windows: a opção pronta da librqbit traz código em C.
+librqbit-core = { version = "9.1", default-features = false, features = ["sha1-crypto-hash"] }
+librqbit-sha1-wrapper = { version = "9.1", default-features = false, features = ["sha1-crypto-hash"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "io-util", "macros", "sync", "time"] }
+tokio-util = { version = "0.7", default-features = false }
 
 [dependencies.windows]
 version = "0.101"
@@ -73,6 +84,12 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# Sem otimizar, estes são lentos demais até para os testes.
+[profile.dev.package.oxideav-dts]
+opt-level = 3
+[profile.dev.package.truehd]
+opt-level = 3
 
 [lints.clippy]
 # `chunks_exact` diz o mesmo e é usado também com tamanhos variáveis.

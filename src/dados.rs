@@ -103,6 +103,9 @@ pub struct Dados {
     pub volume: u8,
     /// Altura máxima do vídeo quando o canal oferece várias qualidades.
     pub altura_maxima: u32,
+    /// O limite de 1080p que vinha de fábrica já deu lugar à maior qualidade.
+    #[serde(default)]
+    pub altura_revista: bool,
     pub mostrar_adulto: bool,
     pub vistos: Vec<Visto>,
     pub legenda: Legenda,
@@ -124,6 +127,10 @@ pub struct Dados {
     pub ao_fechar: AoFechar,
     /// Já explicou que continua perto do relógio.
     pub avisou_relogio: bool,
+    /// O usuário leu o que um torrent expõe e aceitou.
+    pub usar_torrent: bool,
+    /// O maior torrent aceito, em GB.
+    pub torrent_maximo: u32,
     /// Do título ou canal, a fonte que tocou bem por último. São só resumos dos nomes e endereços.
     pub fontes_boas: Vec<(u64, u64)>,
 }
@@ -197,7 +204,8 @@ impl Default for Dados {
             continuar: Vec::new(),
             ultimo_canal: None,
             volume: 100,
-            altura_maxima: 1080,
+            altura_maxima: MAIOR_ALTURA,
+            altura_revista: true,
             mostrar_adulto: false,
             vistos: Vec::new(),
             legenda: Legenda::default(),
@@ -211,11 +219,15 @@ impl Default for Dados {
             aberturas: Vec::new(),
             ao_fechar: AoFechar::default(),
             avisou_relogio: false,
+            usar_torrent: false,
+            torrent_maximo: crate::torrent::MAXIMO,
             fontes_boas: Vec::new(),
         }
     }
 }
 
+/// Sem limite: a maior qualidade que houver.
+pub const MAIOR_ALTURA: u32 = 4320;
 const MAXIMO_CONTINUAR: usize = 40;
 const MAXIMO_FONTES: usize = 500;
 /// Episódios lembrados de cada série seguida.
@@ -226,8 +238,19 @@ const MINIMO_CONTINUAR: u32 = 10;
 impl Dados {
     pub fn abrir() -> Self {
         ler(&pasta().join("dados.bin"))
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
             .unwrap_or_default()
+            .revisar()
+    }
+
+    fn revisar(mut self) -> Self {
+        if !self.altura_revista {
+            self.altura_revista = true;
+            if self.altura_maxima == 1080 {
+                self.altura_maxima = MAIOR_ALTURA;
+            }
+        }
+        self
     }
 
     pub fn salvar(&self) -> io::Result<()> {
@@ -419,6 +442,7 @@ impl Dados {
         let dados = Self {
             chave_tmdb: String::new(),
             fontes_boas: Vec::new(),
+            usar_torrent: false,
             ..self.clone()
         };
         Ok(serde_json::to_string_pretty(&Copia { sharktv: 1, dados })?)
@@ -579,6 +603,15 @@ pub fn tocaveis(fontes: &[Fonte]) -> Vec<Fonte> {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn limite_de_fabrica_vira_a_maior_qualidade() {
+        let ler = |t: &str| serde_json::from_str::<Dados>(t).unwrap().revisar().altura_maxima;
+        assert_eq!(ler(r#"{"altura_maxima": 1080}"#), MAIOR_ALTURA);
+        assert_eq!(ler(r#"{"altura_maxima": 720}"#), 720);
+        // Escolhido depois da mudança: fica.
+        assert_eq!(ler(r#"{"altura_maxima": 1080, "altura_revista": true}"#), 1080);
+    }
 
     #[test]
     fn cifra_ida_e_volta() {

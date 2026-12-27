@@ -368,7 +368,7 @@ fn temporario() -> io::Result<File> {
         .open(pasta.join(format!("canal-{}-{n}.tmp", std::process::id())))
 }
 
-pub(super) fn espaco_livre(pasta: &Path) -> u64 {
+pub(crate) fn espaco_livre(pasta: &Path) -> u64 {
     let pasta = HSTRING::from(pasta.as_os_str());
     let mut livre = 0;
     // SAFETY: o texto e o número vivem durante a chamada.

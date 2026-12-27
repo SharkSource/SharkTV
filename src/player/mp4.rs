@@ -216,6 +216,8 @@ fn ler_stsd(id: u32, stsd: &[u8]) -> Option<(Trilha, usize)> {
         b".mp3" => audio(Codec::Mp3, Vec::new()),
         b"ac-3" => audio(Codec::Ac3, Vec::new()),
         b"ec-3" => audio(Codec::Eac3, Vec::new()),
+        b"dtsc" | b"dtsh" | b"dtsl" => audio(Codec::Dts, Vec::new()),
+        b"mlpa" => audio(Codec::TrueHd, Vec::new()),
         b"Opus" => audio(Codec::Opus, Vec::new()),
         b"tx3g" => Some((Trilha::nova(id, Codec::Texto), 0)),
         _ => None,

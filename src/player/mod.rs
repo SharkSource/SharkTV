@@ -1,7 +1,9 @@
 //! Player: abre a fonte, separa vídeo e áudio, decodifica na GPU e mantém os dois juntos.
 
 mod antena;
+pub(crate) use antena::espaco_livre;
 mod audio;
+mod cinema;
 mod decod;
 mod dolby;
 mod es;
@@ -48,6 +50,8 @@ pub enum Codec {
     Aac,
     Ac3,
     Eac3,
+    Dts,
+    TrueHd,
     Mp3,
     Opus,
     /// Legenda; não passa por decodificador.
@@ -73,6 +77,8 @@ impl Codec {
             Self::Aac => "AAC",
             Self::Ac3 => "AC-3",
             Self::Eac3 => "E-AC-3",
+            Self::Dts => "DTS",
+            Self::TrueHd => "TrueHD",
             Self::Mp3 => "MP3",
             Self::Opus => "Opus",
             Self::Texto => "legenda",

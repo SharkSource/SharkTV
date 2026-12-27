@@ -5,7 +5,7 @@ use super::tema::*;
 use super::tocador::{CORES, TAMANHOS};
 use super::{Acao, Enviar, Janela, Message, Novidade, ao};
 use nucleo::atualizacao::Nova;
-use nucleo::dados::{AoFechar, Legenda, Lista};
+use nucleo::dados::{AoFechar, Legenda, Lista, MAIOR_ALTURA};
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows_reactor::*;
@@ -20,11 +20,21 @@ pub struct Formulario {
 }
 
 const TIPOS: [&str; 3] = ["Lista do Saimo TV", "Link M3U ou Xtream", "Arquivo M3U"];
-const ALTURAS: [(u32, &str); 4] = [
+const ALTURAS: [(u32, &str); 6] = [
     (480, "480p, economiza internet"),
     (720, "720p"),
     (1080, "1080p"),
-    (4320, "A maior disponível"),
+    (1440, "1440p"),
+    (2160, "4K"),
+    (MAIOR_ALTURA, "A maior disponível"),
+];
+
+/// Tamanho máximo de um torrent, em GB.
+const TORRENTS: [(u32, &str); 4] = [
+    (10, "Até 10 GB"),
+    (25, "Até 25 GB"),
+    (50, "Até 50 GB"),
+    (100, "Até 100 GB"),
 ];
 
 const FECHAR: [(AoFechar, &str); 3] = [
@@ -410,16 +420,50 @@ impl Janela {
         }
         v.push(keyed("addons", grupo("Addons")));
         v.extend(self.ajustes_dos_addons(&c, e));
+        v.push(keyed(
+            "torrent",
+            opcao(
+                "Vídeos por torrent",
+                "Só dos addons que os oferecem. Quem compartilha o vídeo pode ver o seu endereço IP. O arquivo é apagado ao fechar o vídeo. Desligado, o app pergunta antes.",
+                ToggleSwitch::new()
+                    .min_width(0.0)
+                    .is_on(self.dados.usar_torrent)
+                    .automation_name("Vídeos por torrent")
+                    .on_content("")
+                    .off_content("")
+                    .on_toggled(e.callback(|s: bool| Message::Acao(Acao::UsarTorrent(s))))
+                    .into(),
+            ),
+        ));
+        v.push(keyed(
+            "torrent-maximo",
+            opcao(
+                "Tamanho máximo do torrent",
+                "Vídeos em 4K costumam passar de 10 GB. O espaço no disco só é usado com o vídeo aberto.",
+                combo(
+                    "Tamanho máximo do torrent",
+                    (224.0, 32.0),
+                    TORRENTS.map(|t| t.1.to_string()).to_vec(),
+                    TORRENTS
+                        .iter()
+                        .position(|t| t.0 >= self.dados.torrent_maximo)
+                        .unwrap_or(0),
+                    10,
+                    e,
+                    |i| Acao::TorrentMaximo(TORRENTS[i].0),
+                ),
+            ),
+        ));
         v.push(keyed("reproducao", grupo("Reprodução")));
         let atual = ALTURAS
             .iter()
             .position(|a| a.0 >= self.dados.altura_maxima)
-            .unwrap_or(2);
+            .unwrap_or(ALTURAS.len() - 1);
         v.push(keyed(
             "qualidade",
             opcao(
                 "Qualidade máxima",
-                "Usada quando o canal oferece mais de uma. Vale a partir do próximo vídeo.",
+                "Usada quando há mais de uma para escolher. Vale a partir do próximo vídeo.",
                 combo(
                     "Qualidade máxima",
                     (224.0, 32.0),

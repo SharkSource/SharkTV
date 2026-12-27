@@ -33,6 +33,7 @@ use nucleo::jogos::{self, Jogo};
 use nucleo::notas::{self, Info, Obra, Pessoa, Procurado, Sobre};
 use nucleo::player::{Fala, Gravacao};
 use nucleo::relacionados::{self, Alvo};
+use nucleo::torrent;
 use nucleo::trechos::Trecho;
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -206,6 +207,8 @@ pub enum Acao {
     AdicionarAddon,
     LigarAddon(usize, bool),
     RemoverAddon(usize),
+    UsarTorrent(bool),
+    TorrentMaximo(u32),
     GuardarChave,
     Exportar,
     Importar,
@@ -615,8 +618,10 @@ impl Component for Janela {
         j.carregar(context);
         context.spawn_background(|_| {
             atualizacao::limpar();
+            torrent::limpar();
             Message::Nada
         });
+        torrent::definir_maximo(j.dados.torrent_maximo);
         j.procurar_versao(false, context);
         j
     }
@@ -1208,6 +1213,15 @@ impl Janela {
             }
             Acao::AdicionarAddon => self.ler_addon(context),
             Acao::LigarAddon(i, sim) => self.ligar_addon(i, sim),
+            Acao::UsarTorrent(sim) => {
+                if sim != self.dados.usar_torrent {
+                    self.mudar_dados(|d| d.usar_torrent = sim);
+                }
+            }
+            Acao::TorrentMaximo(gb) => {
+                torrent::definir_maximo(gb);
+                self.mudar_dados(|d| d.torrent_maximo = gb);
+            }
             Acao::RemoverAddon(i) => self.remover_addon(i),
             Acao::GuardarChave => {
                 let chave = self.chave.trim().to_string();
@@ -1885,6 +1899,8 @@ impl Drop for Janela {
     fn drop(&mut self) {
         self.salvar_ponto();
         self.gravacoes.iter().for_each(|g| g.1.parar());
+        self.player = None;
+        torrent::encerrar();
         self.gravacoes.iter().for_each(|g| g.1.esperar(Duration::from_secs(5)));
     }
 }

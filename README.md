@@ -38,6 +38,9 @@ tudo no próprio visual:
 
 - **Vídeos**: os links diretos entram no menu *Trocar de fonte* junto com os da sua lista. Dublado ou
   legendado, como você escolheu, vale primeiro; depois, a maior qualidade até o limite dos *Ajustes*.
+- **Torrents**: tocam enquanto baixam, sem outro programa. Um torrent só começa sozinho quando não há link
+  direto com qualidade parecida, e o app pergunta antes do primeiro. O envio é limitado e para quando o vídeo
+  fecha; o arquivo temporário, de até 10 GB (ou o limite que você escolher), é apagado.
 - **Legendas**: aparecem no menu de legendas, com o português na frente, e só ligam quando você escolhe.
 
 Links do YouTube e os que só abrem em um site são ignorados, e os catálogos de filmes e séries dos addons
@@ -59,8 +62,8 @@ não são usados. O vídeo espera no máximo cinco segundos pelos addons; o que 
 - **Para você**: títulos das suas listas parecidos com o que você assistiu.
 - **Continuar assistindo**, favoritos e episódios vistos. Versões repetidas do mesmo título aparecem uma
   vez só, com as fontes somadas.
-- **Addons do Stremio** para vídeos e legendas.
-- **Player**: decodificação pela placa de vídeo, legendas com tamanho e cor, velocidade de 0,5x a 2x,
+- **Addons do Stremio** para vídeos, inclusive por torrent, e legendas.
+- **Player**: vídeo em qualquer resolução que a placa de vídeo decodifique, até 8K, legendas com tamanho e cor, velocidade de 0,5x a 2x,
   troca de áudio e de fonte, preencher a tela e teclas de mídia do Windows. A fonte que funcionou é
   lembrada, e as que falham são puladas.
 - **Séries**: botão para pular a abertura (ou pulo automático, em *Ajustes*) e contagem para o próximo episódio.
@@ -68,7 +71,8 @@ não são usados. O vídeo espera no máximo cinco segundos pelos addons; o que 
   para voltar, ou com o botão direito para encerrar. Dá para mudar em *Ajustes*.
 - **Janelinha** por cima das outras janelas e **timer para dormir**.
 - **Legendas de fora**: arquivo `.srt`, `.vtt` ou `.zip` do computador, com ajuste de sincronia.
-- **Som Dolby** (AC-3 e E-AC-3) em estéreo ou 5.1, sem depender de codec instalado no Windows.
+- **Som Dolby** (AC-3, E-AC-3 e TrueHD) **e DTS** em estéreo, 5.1 ou 7.1, sem depender de codec instalado no
+  Windows. O DTS-HD toca pelo DTS comum que vem junto, e o Atmos, como 5.1 ou 7.1.
 - **Atualização**: avisa quando há versão nova e instala com um clique. No zip, abre a página de download.
 - **Cópia dos dados** em arquivo, para levar a outro computador.
 
@@ -117,7 +121,9 @@ O app fala apenas com os servidores das suas listas e, para
 notas, sinopses, elenco e placares, com IMDb, Wikidata, TMDB e ESPN. Ao tocar um episódio, consulta o
 TheIntroDB e o IntroDB pelo número da série. Cada addon ligado recebe o código dos títulos que você abre e
 que ele diz atender. Com algum ligado, o nome do título também pode ser procurado no catálogo público do
-Stremio, para achar esse código. Para saber se há versão nova, consulta o
+Stremio, para achar esse código. Um torrent, depois de você
+aceitar, fala com os rastreadores que ele indica, com a rede DHT e com quem compartilha o vídeo, que veem o
+seu endereço IP. Para saber se há versão nova, consulta o
 GitHub ao abrir e uma vez por dia, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
 pode conter o usuário e a senha das suas listas e os links dos seus addons.
 
@@ -141,6 +147,9 @@ Uma tag `vX.Y.Z` igual à versão do `Cargo.toml` gera e publica a versão.
 - Placares: ESPN.
 - Som Dolby: [oxideav-ac3](https://crates.io/crates/oxideav-ac3), sob a licença MIT, com duas
   [correções](vendor/oxideav-ac3/MUDANCAS.md). Dolby é marca da Dolby Laboratories, sem vínculo com o SharkTV.
+- Som DTS: [oxideav-dts](https://crates.io/crates/oxideav-dts), sob a licença MIT; TrueHD:
+  [truehd](https://crates.io/crates/truehd), sob a Apache 2.0. DTS é marca da DTS, Inc., sem vínculo com o SharkTV.
+- Torrents: [librqbit](https://crates.io/crates/librqbit), sob a Apache 2.0.
 - `tests/dados` tem arquivos de teste do Saimo TV, sob a licença MIT que os acompanha. O SharkTV não
   tem vínculo com o Saimo TV.
 

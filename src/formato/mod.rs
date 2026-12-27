@@ -27,6 +27,8 @@ pub struct Fonte {
     #[serde(default)]
     pub addon: Option<String>,
     #[serde(default)]
+    pub bytes: Option<u64>,
+    #[serde(default)]
     pub altura: Option<u32>,
     #[serde(default)]
     pub fala: Option<Fala>,
@@ -50,6 +52,19 @@ pub struct Canal {
 }
 
 /// Tira o acento de uma letra, sempre um caractere para um caractere.
+/// Qualidade comum (1080, 2160…) de uma imagem de qualquer formato. Vale a largura ou a altura, porque
+/// filmes largos vêm sem as faixas pretas; uma medida fora do padrão conta como a comum logo abaixo.
+pub fn qualidade(l: u32, a: u32) -> u32 {
+    let (l, a) = (l.max(a), l.min(a));
+    let n = a.max((u64::from(l) * 9 / 16) as u32);
+    // 1088 é 1080 com sobra, e 1036 é 1080 cortado.
+    let folga = n.saturating_add(n / 20);
+    [4320, 2160, 1440, 1080, 720, 576, 480, 360, 240]
+        .into_iter()
+        .find(|p| *p <= folga)
+        .unwrap_or(n)
+}
+
 pub fn sem_acento(c: char) -> char {
     match c {
         'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',

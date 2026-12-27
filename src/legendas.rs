@@ -115,7 +115,7 @@ fn do_zip(b: &[u8], episodio: Option<(u16, u16)>) -> io::Result<Vec<u8>> {
 }
 
 /// `s01e02`, `1x02`.
-fn eh_do_episodio(nome: &str, temporada: u16, episodio: u16) -> bool {
+pub(crate) fn eh_do_episodio(nome: &str, temporada: u16, episodio: u16) -> bool {
     let numero = |t: &str| -> Option<u16> {
         let n: String = t.chars().take_while(char::is_ascii_digit).collect();
         n.parse().ok()

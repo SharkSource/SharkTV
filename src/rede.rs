@@ -2,6 +2,7 @@
 
 use crate::dados;
 use crate::formato::Fonte;
+use crate::torrent;
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::LazyLock;
@@ -239,6 +240,9 @@ fn abrir_arquivo(caminho: &str, faixa: Option<(u64, Option<u64>)>) -> io::Result
 pub fn abrir(fonte: &Fonte, faixa: Option<(u64, Option<u64>)>) -> io::Result<Aberta> {
     if let Some(caminho) = fonte.url.strip_prefix("file:") {
         return abrir_arquivo(caminho, faixa);
+    }
+    if torrent::eh_torrent(&fonte.url) {
+        return torrent::abrir(&fonte.url, faixa);
     }
     let r = pedir(fonte, faixa, true)?;
     let cabecalho = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok());

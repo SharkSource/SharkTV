@@ -314,6 +314,8 @@ fn nome_do_codec(c: Codec) -> Option<&'static str> {
         Codec::Aac => "A_AAC",
         Codec::Ac3 => "A_AC3",
         Codec::Eac3 => "A_EAC3",
+        Codec::Dts => "A_DTS",
+        Codec::TrueHd => "A_TRUEHD",
         Codec::Mp3 => "A_MPEG/L3",
         Codec::Av1 | Codec::Vp9 | Codec::Opus | Codec::Texto => return None,
     })
@@ -403,6 +405,44 @@ mod testes {
             pts: 90 * SEGUNDO + ms * (SEGUNDO / 1000),
             chave,
             dados,
+        }
+    }
+
+    #[test]
+    fn som_de_blu_ray_no_mkv() {
+        for (codec, amostras) in [(Codec::Dts, 512), (Codec::TrueHd, 40)] {
+            let pasta = std::env::temp_dir().join(format!("sharktv-som-{codec:?}-{}", std::process::id()));
+            let video = Arc::new(Trilha::nova(256, Codec::H264));
+            let audio = Arc::new(Trilha {
+                taxa: 48000,
+                canais: 6,
+                ..Trilha::nova(257, codec)
+            });
+            let mut g = Gravador::novo(pasta.join("Filme"));
+            for i in 0..10 {
+                g.receber(&quadro(&video, i * 40, i == 0)).unwrap();
+                g.receber(&Pacote {
+                    trilha: Arc::clone(&audio),
+                    pts: 90 * SEGUNDO + i * amostras * SEGUNDO / 48_000,
+                    chave: true,
+                    dados: vec![1, i as u8],
+                })
+                .unwrap();
+            }
+            g.terminar().unwrap();
+            let b = fs::read(g.caminho.as_ref().unwrap()).unwrap();
+            fs::remove_dir_all(&pasta).unwrap();
+            let mut m = Mkv::abrir(Arquivo::da_memoria(&b)).unwrap();
+            assert_eq!((m.trilhas()[1].codec, m.trilhas()[1].canais), (codec, 6));
+            let mut n = 0;
+            while let Some(p) = m.proximo().unwrap() {
+                if p.trilha.codec == codec {
+                    let certo = n * amostras * SEGUNDO / 48_000;
+                    assert!((p.pts - certo).abs() <= SEGUNDO / 1000, "{} em vez de {certo}", p.pts);
+                    n += 1;
+                }
+            }
+            assert_eq!(n, 10);
         }
     }
 

@@ -85,7 +85,9 @@ impl Mkv {
                 "A_MPEG/L3" | "A_MPEG/L2" => (Codec::Mp3, Vec::new(), 0),
                 "A_AC3" => (Codec::Ac3, Vec::new(), 0),
                 "A_EAC3" => (Codec::Eac3, Vec::new(), 0),
+                "A_TRUEHD" => (Codec::TrueHd, Vec::new(), 0),
                 "A_OPUS" => (Codec::Opus, privado.to_vec(), 0),
+                c if c.starts_with("A_DTS") => (Codec::Dts, Vec::new(), 0),
                 c if c.starts_with("A_AAC") => (Codec::Aac, privado.to_vec(), 0),
                 _ => continue,
             };
@@ -117,6 +119,8 @@ impl Mkv {
                         Codec::Mp3 => 1152,
                         Codec::Ac3 | Codec::Eac3 => 1536,
                         Codec::Opus => 960,
+                        Codec::Dts => 512,
+                        Codec::TrueHd => 40 * u64::from(trilha.taxa / 44_100).max(1),
                         _ => 0,
                     };
                     amostras * 1_000_000_000 / u64::from(trilha.taxa.max(1))

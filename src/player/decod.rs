@@ -1,5 +1,6 @@
 //! Decodificadores do Windows (Media Foundation), chamados direto pelo Rust.
 
+use super::cinema::{Dts, TrueHd};
 use super::dolby::Dolby;
 use super::tela::{Formato, Quadro, Tela};
 use super::{Codec, Pacote, SEGUNDO, Tempo, Trilha};
@@ -386,16 +387,21 @@ pub struct Audio {
 enum Motor {
     Windows(DoWindows),
     Dolby(Dolby),
+    Dts(Dts),
+    TrueHd(Box<TrueHd>),
 }
 
 impl Audio {
     pub fn novo(trilha: &Arc<Trilha>) -> Result<Self> {
-        let dolby = matches!(trilha.codec, Codec::Ac3 | Codec::Eac3)
-            .then(|| Dolby::novo(trilha))
-            .flatten();
+        let motor = match trilha.codec {
+            Codec::Ac3 | Codec::Eac3 => Dolby::novo(trilha).map(Motor::Dolby),
+            Codec::Dts => Some(Motor::Dts(Dts::default())),
+            Codec::TrueHd => TrueHd::novo().map(|d| Motor::TrueHd(Box::new(d))),
+            _ => None,
+        };
         Ok(Self {
-            motor: match dolby {
-                Some(d) => Motor::Dolby(d),
+            motor: match motor {
+                Some(m) => m,
                 None => Motor::Windows(DoWindows::novo(trilha)?),
             },
             trilha: Arc::clone(trilha),
@@ -406,6 +412,8 @@ impl Audio {
         match &mut self.motor {
             Motor::Windows(d) => d.limpar(),
             Motor::Dolby(d) => d.limpar(),
+            Motor::Dts(d) => d.limpar(),
+            Motor::TrueHd(d) => d.limpar(),
         }
     }
 
@@ -414,12 +422,12 @@ impl Audio {
         som.dados.clear();
         som.pts = p.pts;
         match &mut self.motor {
-            Motor::Windows(d) => d.decodificar(p, som),
-            Motor::Dolby(d) => {
-                d.decodificar(p, som);
-                Ok(())
-            }
+            Motor::Windows(d) => return d.decodificar(p, som),
+            Motor::Dolby(d) => d.decodificar(p, som),
+            Motor::Dts(d) => d.decodificar(p, som),
+            Motor::TrueHd(d) => d.decodificar(p, som),
         }
+        Ok(())
     }
 }
 

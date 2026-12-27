@@ -7,6 +7,7 @@ use super::{Acao, Conteudo, Enviar, Janela, Message, ao};
 use nucleo::addons::{self, Addon, Oferta, Resposta};
 use nucleo::formato::Fonte;
 use nucleo::player::Fase;
+use nucleo::torrent::eh_torrent;
 use nucleo::{legendas, rede};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -244,6 +245,69 @@ impl Janela {
             let r = rede::bytes_curtos(&url, Duration::from_secs(20)).and_then(|b| legendas::abrir(&b, episodio));
             Message::Falas(vez, nome, r.map_err(|e| e.to_string()))
         });
+    }
+
+    /// Nada tocou, mas ainda há torrents que o usuário não aceitou nem recusou.
+    pub(super) fn sobrou_torrent(&mut self) {
+        let aceitou = self.dados.usar_torrent;
+        if let Some(t) = self.player.as_mut().filter(|t| !aceitou && !t.recusou) {
+            let i = t.fontes.iter().position(|f| eh_torrent(&f.url));
+            t.pergunta = i.map(|i| (i, t.estado.posicao));
+        }
+    }
+
+    pub(super) fn responder_torrent(&mut self, sim: bool) {
+        let Some(t) = &mut self.player else { return };
+        let Some((i, inicio)) = t.pergunta.take() else { return };
+        if sim {
+            self.mudar_dados(|d| d.usar_torrent = true);
+            return self.reproduzir(i, inicio);
+        }
+        t.recusou = true;
+        match t.estado.fase {
+            // Estava escolhendo a primeira: fica com o que não é torrent.
+            Fase::Parado => match t.fontes.iter().position(|f| !eh_torrent(&f.url)) {
+                Some(i) => self.reproduzir(i, inicio),
+                None => self.fechar_player(),
+            },
+            Fase::Erro => {}
+            _ => t.player.pausar(false),
+        }
+    }
+
+    pub(super) fn pergunta_do_torrent(e: &Enviar) -> View {
+        let botao = |nome: &str, sim| {
+            Button::new()
+                .on_click(ao(e, Acao::Player(Controle::Torrent(sim))))
+                .content(nome)
+        };
+        Border::new()
+            .background(Color::argb(0xf2, 0x1c, 0x1c, 0x1c))
+            .corner_radius(CANTO)
+            .padding(24.0)
+            .max_width(520.0)
+            .margin(16.0)
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Center)
+            .content(StackPanel::new().spacing(16.0).children((
+                texto("Este vídeo vem por torrent", SUBTITULO)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .foreground(BRANCO),
+                texto(
+                    "O seu computador se conecta a outras pessoas que têm o vídeo. Elas podem ver o seu endereço IP, e uma parte do que você baixa é enviada a elas enquanto o vídeo está aberto. O arquivo temporário é apagado ao fechar.\n\nVocê é responsável por ter direito ao que assiste. Esta pergunta só aparece uma vez.",
+                    CORPO,
+                )
+                .foreground(Color::rgb(0xe0, 0xe0, 0xe0))
+                .text_wrapping(TextWrapping::Wrap),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        botao("Assistir por torrent", true).style(ButtonStyle::Accent),
+                        botao("Agora não", false),
+                    )),
+            )))
+            .into()
     }
 
     pub(super) fn ler_addon(&mut self, context: &ComponentContext<Self>) {

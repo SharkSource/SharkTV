@@ -4,7 +4,7 @@ use super::legenda::{self, Fala};
 use super::mp4::Fragmentos;
 use super::ts::Ts;
 use super::{Continuo, Demux, Pacote, SEGUNDO, Tempo, Trilha, es};
-use crate::formato::Fonte;
+use crate::formato::{Fonte, qualidade};
 use crate::rede::{self, falha};
 #[cfg(test)]
 use aes::cipher::block_padding::NoPadding;
@@ -188,7 +188,10 @@ fn ler_lista(texto: &str, base: &str) -> io::Result<Lista> {
                     match n {
                         "BANDWIDTH" => v.banda = x.parse().unwrap_or(0),
                         "RESOLUTION" => {
-                            v.altura = x.split_once(['x', 'X']).and_then(|r| r.1.parse().ok()).unwrap_or(0);
+                            v.altura = x
+                                .split_once(['x', 'X'])
+                                .and_then(|(l, a)| Some(qualidade(l.trim().parse().ok()?, a.trim().parse().ok()?)))
+                                .unwrap_or(0);
                         }
                         "AUDIO" => v.audio = x.into(),
                         "SUBTITLES" => v.legendas = x.into(),
@@ -1089,6 +1092,15 @@ mod testes {
         assert_eq!(m.audios[0].nome, "Português, BR");
         assert_eq!(m.variantes[0].url, "https://h/x/v/720.m3u8");
         assert_eq!((m.variantes[0].altura, m.variantes[0].audio.as_str()), (720, "a"));
+        for (medida, linhas) in [
+            ("1920x1088", 1080),
+            ("3840x1600", 2160),
+            ("1080x1920", 1080),
+            ("7680x4320", 4320),
+        ] {
+            let t = format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION={medida}\nv.m3u8\n");
+            assert_eq!(ler_lista(&t, "https://h/m.m3u8").unwrap().variantes[0].altura, linhas);
+        }
         let l = ler_lista(
             "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=0x01\n#EXTINF:5.5,\n#EXT-X-BYTERANGE:100@0\ns.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\n#EXT-X-BYTERANGE:50\ns.ts\n#EXT-X-ENDLIST",
             "https://h/l.m3u8",
