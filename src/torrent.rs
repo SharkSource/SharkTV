@@ -5,7 +5,7 @@
 
 use crate::legendas::eh_do_episodio;
 use crate::player::espaco_livre;
-use crate::rede::{Aberta, falha};
+use crate::rede::{Aberta, Faixa, falha, recusa};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::Id20;
 use librqbit::limits::LimitsConfig;
@@ -95,7 +95,7 @@ struct Alvo {
     ajudantes: Vec<String>,
 }
 
-fn decodificar(t: &str) -> String {
+pub(crate) fn decodificar(t: &str) -> String {
     let b = t.as_bytes();
     let (mut v, mut i) = (Vec::with_capacity(b.len()), 0);
     while i < b.len() {
@@ -138,8 +138,19 @@ impl Alvo {
         (!a.codigo.is_empty()).then_some(a)
     }
 
-    /// O vídeo certo entre os arquivos do torrent; sem indicação, o maior.
     fn escolher(&self, arquivos: &[(String, u64)]) -> Option<usize> {
+        escolher(arquivos, self.arquivo, &self.nome, self.episodio)
+    }
+}
+
+/// O vídeo certo entre os arquivos de um torrent ou pacote; sem indicação, o maior.
+pub(crate) fn escolher(
+    arquivos: &[(String, u64)],
+    indice: Option<usize>,
+    nome: &str,
+    episodio: Option<(u16, u16)>,
+) -> Option<usize> {
+    {
         let video = |i: &usize| {
             let nome = arquivos[*i].0.to_lowercase();
             [".mkv", ".mp4", ".m4v", ".mov", ".webm", ".ts", ".m2ts", ".avi"]
@@ -147,14 +158,14 @@ impl Alvo {
                 .any(|e| nome.ends_with(e))
         };
         let final_ = |n: &str| n.rsplit(['/', '\\']).next().unwrap_or(n).to_lowercase();
-        let quer = final_(&self.nome);
+        let quer = final_(nome);
         let videos = || (0..arquivos.len()).filter(video);
-        self.arquivo
+        indice
             .filter(|i| *i < arquivos.len())
             .filter(video)
             .or_else(|| videos().find(|&i| !quer.is_empty() && final_(&arquivos[i].0) == quer))
             .or_else(|| {
-                let (t, n) = self.episodio?;
+                let (t, n) = episodio?;
                 videos().find(|&i| eh_do_episodio(&arquivos[i].0.to_lowercase(), t, n))
             })
             .or_else(|| videos().max_by_key(|&i| arquivos[i].1))
@@ -198,9 +209,9 @@ fn controle() -> MutexGuard<'static, Controle> {
 }
 
 /// Diz o que o player pode abrir a partir de agora; o que ficou de fora é fechado e apagado.
-pub(crate) fn permitir(urls: impl Iterator<Item = String>) {
+pub(crate) fn permitir(urls: Vec<String>) {
     let mut c = controle();
-    c.permitidos = urls.filter(|u| eh_torrent(u)).collect();
+    c.permitidos = urls;
     if let Some(t) = c.abrindo.take() {
         t.cancel();
     }
@@ -219,7 +230,7 @@ pub(crate) fn ficou(url: &str) {
 
 /// Fecha o que houver e espera um pouco a pasta ser apagada. Para quando o app encerra.
 pub fn encerrar() {
-    permitir(std::iter::empty());
+    crate::rede::permitir(&[]);
     let comeco = Instant::now();
     while APAGANDO.load(Relaxed) > 0 && comeco.elapsed() < Duration::from_secs(4) {
         thread::sleep(Duration::from_millis(30));
@@ -243,13 +254,8 @@ pub fn situacao() -> Option<String> {
     Some(format!("{quantos} · {mb}"))
 }
 
-fn recusa(t: &str) -> io::Error {
-    // `NotFound` faz o player passar para a próxima fonte sem insistir.
-    io::Error::new(io::ErrorKind::NotFound, t)
-}
-
 /// Um trecho do vídeo do torrent, como uma resposta de servidor.
-pub(crate) fn abrir(url: &str, faixa: Option<(u64, Option<u64>)>) -> io::Result<Aberta> {
+pub(crate) fn abrir(url: &str, faixa: Faixa) -> io::Result<Aberta> {
     let a = ativo(url)?;
     let (de, ate) = faixa.unwrap_or_default();
     let ate = ate.map_or(a.tamanho, |x| (x + 1).min(a.tamanho));
@@ -618,7 +624,7 @@ mod testes {
             ],
         )
         .unwrap();
-        permitir(std::iter::once(l.clone()));
+        permitir(vec![l.clone()]);
         let t = Instant::now();
         let mut a = abrir(&l, None).unwrap();
         println!("abriu em {:?}: {:?} bytes", t.elapsed(), a.tamanho);

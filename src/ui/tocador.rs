@@ -897,7 +897,7 @@ impl Janela {
                         .height(48.0)
                         .automation_name("Carregando"),
                 )];
-                if let Some(s) = nucleo::torrent::situacao() {
+                if let Some(s) = nucleo::rede::situacao() {
                     let s = texto(s, CORPO).foreground(BRANCO);
                     v.push(keyed("situacao", s.horizontal_alignment(HorizontalAlignment::Center)));
                 }

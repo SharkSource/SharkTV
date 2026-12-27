@@ -354,7 +354,7 @@ fn receber(fraca: &Weak<Antena>, mut d: Box<dyn Demux>) {
     }
 }
 
-fn temporario() -> io::Result<File> {
+pub(crate) fn temporario() -> io::Result<File> {
     static NUMERO: AtomicU64 = AtomicU64::new(0);
     let pasta = std::env::temp_dir().join("SharkTV");
     fs::create_dir_all(&pasta)?;

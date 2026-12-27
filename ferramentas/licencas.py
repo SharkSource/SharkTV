@@ -53,14 +53,27 @@ def licenca(pasta):
     return os.path.join(pasta, (mit or outras)[0]) if mit or outras else None
 
 
+def modelo(pacote):
+    """O texto padrão da licença declarada, para quem publica sem o arquivo dela."""
+    declaradas = (pacote["license"] or "").replace("/", " OR ").split(" OR ")
+    pasta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "licencas")
+    for nome in ("Apache-2.0", "MIT", "Zlib"):
+        if nome in [d.strip() for d in declaradas]:
+            autores = [a.split(" <")[0] for a in pacote["authors"]]
+            quem = ", ".join(autores) or f'autores de {pacote["name"]}'
+            return ler(os.path.join(pasta, nome + ".txt")).replace("{autores}", quem)
+    return None
+
+
 def main(saida):
     dados = json.loads(executar("cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", ALVO))
     textos, faltando = {}, []
     for pacote in do_executavel(dados):
         arquivo = licenca(os.path.dirname(pacote["manifest_path"]))
         nome = f'{pacote["name"]} {pacote["version"]}'
-        if arquivo:
-            textos.setdefault(ler(arquivo), []).append(nome)
+        texto = ler(arquivo) if arquivo else modelo(pacote)
+        if texto:
+            textos.setdefault(texto, []).append(nome)
         else:
             faltando.append(nome)
 

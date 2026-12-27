@@ -35,6 +35,13 @@ librqbit = { version = "9.1", default-features = false }
 librqbit-core = { version = "9.1", default-features = false, features = ["sha1-crypto-hash"] }
 librqbit-sha1-wrapper = { version = "9.1", default-features = false, features = ["sha1-crypto-hash"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+# Vídeos em FTP, em arquivos compactados e na Usenet, dos addons
+suppaftp = { version = "13.1", default-features = false, features = ["native-tls", "deprecated"] }
+sevenz-rust2 = { version = "0.30", default-features = false }
+regex = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# Só com a segurança do Windows; veja vendor/usenet/MUDANCAS.md
+usenet = { path = "vendor/usenet" }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "io-util", "macros", "sync", "time"] }
 tokio-util = { version = "0.7", default-features = false }
 
@@ -74,6 +81,10 @@ features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[dev-dependencies]
+usenet = { path = "vendor/usenet", features = ["fake"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress"] }
 
 # Leva o Windows App Runtime junto, só ao empacotar; veja build.rs
 [build-dependencies]

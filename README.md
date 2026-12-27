@@ -41,6 +41,10 @@ tudo no próprio visual:
 - **Torrents**: tocam enquanto baixam, sem outro programa. Um torrent só começa sozinho quando não há link
   direto com qualidade parecida, e o app pergunta antes do primeiro. O envio é limitado e para quando o vídeo
   fecha; o arquivo temporário, de até 10 GB (ou o limite que você escolher), é apagado.
+- **FTP, compactados e Usenet**: vídeos em servidores FTP e FTPS, dentro de zip, rar, 7z, tar e tar.gz (inteiros
+  ou em partes) e em arquivos nzb, com a conta do servidor que o addon informar. O que está só guardado no
+  pacote toca na hora; o comprimido é aberto em um arquivo temporário, apagado ao fechar. Pacote com senha e
+  vídeo comprimido em RAR não abrem.
 - **Canais ao vivo**: os que você já tem ganham mais uma fonte; os outros entram em *Ao vivo*, em uma categoria
   com o nome do addon. O endereço é pedido ao addon na hora de tocar ou gravar.
 - **Legendas**: aparecem no menu de legendas, com o português na frente, e só ligam quando você escolhe.
@@ -64,7 +68,7 @@ não são usados. O vídeo espera no máximo cinco segundos pelos addons; o que 
 - **Para você**: títulos das suas listas parecidos com o que você assistiu.
 - **Continuar assistindo**, favoritos e episódios vistos. Versões repetidas do mesmo título aparecem uma
   vez só, com as fontes somadas.
-- **Addons do Stremio** para vídeos, inclusive por torrent, canais ao vivo e legendas.
+- **Addons do Stremio** para vídeos (links, torrent, FTP, compactados e Usenet), canais ao vivo e legendas.
 - **Player**: vídeo em qualquer resolução que a placa de vídeo decodifique, até 8K, legendas com tamanho e cor, velocidade de 0,5x a 2x,
   troca de áudio e de fonte, preencher a tela e teclas de mídia do Windows. A fonte que funcionou é
   lembrada, e as que falham são puladas.
@@ -123,8 +127,8 @@ O app fala apenas com os servidores das suas listas e, para
 notas, sinopses, elenco e placares, com IMDb, Wikidata, TMDB e ESPN. Ao tocar um episódio, consulta o
 TheIntroDB e o IntroDB pelo número da série. Cada addon ligado recebe o código dos títulos que você abre e
 que ele diz atender. Com algum ligado, o nome do título também pode ser procurado no catálogo público do
-Stremio, para achar esse código. Um torrent, depois de você
-aceitar, fala com os rastreadores que ele indica, com a rede DHT e com quem compartilha o vídeo, que veem o
+Stremio, para achar esse código. Vídeos por FTP e Usenet são pedidos
+aos servidores que o addon indicar. Um torrent, depois de você aceitar, fala com os rastreadores que ele indica, com a rede DHT e com quem compartilha o vídeo, que veem o
 seu endereço IP. Para saber se há versão nova, consulta o
 GitHub ao abrir e uma vez por dia, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
 pode conter o usuário e a senha das suas listas e os links dos seus addons.
@@ -152,6 +156,9 @@ Uma tag `vX.Y.Z` igual à versão do `Cargo.toml` gera e publica a versão.
 - Som DTS: [oxideav-dts](https://crates.io/crates/oxideav-dts), sob a licença MIT; TrueHD:
   [truehd](https://crates.io/crates/truehd), sob a Apache 2.0. DTS é marca da DTS, Inc., sem vínculo com o SharkTV.
 - Torrents: [librqbit](https://crates.io/crates/librqbit), sob a Apache 2.0.
+- Usenet e RAR: [usenet](https://crates.io/crates/usenet), sob a licença MIT, com a
+  [conexão segura do Windows](vendor/usenet/MUDANCAS.md); 7z: [sevenz-rust2](https://crates.io/crates/sevenz-rust2),
+  sob a Apache 2.0; FTP: [suppaftp](https://crates.io/crates/suppaftp), sob a licença MIT.
 - `tests/dados` tem arquivos de teste do Saimo TV, sob a licença MIT que os acompanha. O SharkTV não
   tem vínculo com o Saimo TV.
 

@@ -2,7 +2,7 @@
 
 use crate::dados;
 use crate::formato::Fonte;
-use crate::torrent;
+use crate::{ftp, noticias, pacote, torrent};
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::LazyLock;
@@ -76,6 +76,11 @@ pub fn passageiro(e: &io::Error) -> bool {
 
 pub fn falha(e: impl ToString) -> io::Error {
     io::Error::other(e.to_string())
+}
+
+/// Erro que não adianta tentar de novo: o player passa para a próxima fonte.
+pub(crate) fn recusa(e: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, e)
 }
 
 /// Mensagem sem endereço: os links das listas costumam levar usuário e senha.
@@ -206,6 +211,32 @@ pub fn atualizar_copia(url: &str) -> io::Result<Option<String>> {
     Ok(mudou.then_some(t))
 }
 
+/// Diz o que o player pode abrir a partir de agora. Torrents, compactados e Usenet mantêm algo
+/// aberto entre um pedido e outro; o que ficou de fora é fechado e apagado.
+pub(crate) fn permitir(urls: &[String]) {
+    let so = |serve: fn(&str) -> bool| urls.iter().filter(|u| serve(u)).cloned().collect();
+    torrent::permitir(so(torrent::eh_torrent));
+    pacote::permitir(so(pacote::eh_pacote));
+    noticias::permitir(so(noticias::eh_nzb));
+}
+
+/// O player ficou com esta fonte: as outras tentativas não servem mais.
+pub(crate) fn ficou(url: &str) {
+    torrent::ficou(url);
+    pacote::ficou(url);
+    noticias::ficou(url);
+}
+
+/// O que dizer enquanto o vídeo não aparece.
+pub fn situacao() -> Option<String> {
+    torrent::situacao()
+        .or_else(pacote::situacao)
+        .or_else(noticias::situacao)
+}
+
+/// Primeiro e último byte pedidos; sem o último, até o fim.
+pub(crate) type Faixa = Option<(u64, Option<u64>)>;
+
 /// Resposta aberta: endereço final (depois dos redirecionamentos) e corpo.
 pub struct Aberta {
     pub url: String,
@@ -219,7 +250,7 @@ pub fn do_arquivo(caminho: &std::path::Path) -> Fonte {
     Fonte::nova(format!("file:{}", caminho.display()))
 }
 
-fn abrir_arquivo(caminho: &str, faixa: Option<(u64, Option<u64>)>) -> io::Result<Aberta> {
+fn abrir_arquivo(caminho: &str, faixa: Faixa) -> io::Result<Aberta> {
     // Um caminho de rede em uma lista faria o Windows se identificar a um servidor qualquer.
     if caminho.starts_with(['\\', '/']) {
         return Err(falha("só abre arquivos deste computador"));
@@ -237,12 +268,21 @@ fn abrir_arquivo(caminho: &str, faixa: Option<(u64, Option<u64>)>) -> io::Result
     })
 }
 
-pub fn abrir(fonte: &Fonte, faixa: Option<(u64, Option<u64>)>) -> io::Result<Aberta> {
+pub(crate) fn abrir(fonte: &Fonte, faixa: Faixa) -> io::Result<Aberta> {
     if let Some(caminho) = fonte.url.strip_prefix("file:") {
         return abrir_arquivo(caminho, faixa);
     }
     if torrent::eh_torrent(&fonte.url) {
         return torrent::abrir(&fonte.url, faixa);
+    }
+    if ftp::eh_ftp(&fonte.url) {
+        return ftp::abrir(&fonte.url, faixa);
+    }
+    if pacote::eh_pacote(&fonte.url) {
+        return pacote::abrir(fonte, faixa);
+    }
+    if noticias::eh_nzb(&fonte.url) {
+        return noticias::abrir(&fonte.url, faixa);
     }
     let r = pedir(fonte, faixa, true)?;
     let cabecalho = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok());

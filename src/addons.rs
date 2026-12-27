@@ -3,6 +3,9 @@
 //! Protocolo: <https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md>
 
 use crate::formato::{Canal, Fonte, eh_adulto, normalizar, qualidade};
+use crate::ftp::eh_ftp;
+use crate::noticias::{self, eh_nzb};
+use crate::pacote::{self, eh_pacote};
 use crate::rede::{self, falha};
 use crate::torrent::{self, eh_torrent};
 use serde::{Deserialize, Serialize};
@@ -372,7 +375,7 @@ impl Addon {
                 f.qualidade.clone(),
                 (f.fala == Some(Fala::Portugues)).then(|| "Português".into()),
                 bytes.map(em_texto),
-                eh_torrent(&f.url).then(|| "torrent".into()),
+                preparo(&f.url).map(|p| p.1.into()),
                 Some(self.nome.clone()),
             ];
             f.nome = Some(detalhes.into_iter().flatten().collect::<Vec<_>>().join(" · "));
@@ -418,14 +421,14 @@ pub fn abrir_canal<T>(url: &str, altura: u32, abrir: impl Fn(&Fonte) -> io::Resu
     Err(erro)
 }
 
-/// Os endereços de um canal, do melhor ao pior. Torrents não servem para o que é ao vivo.
+/// Os endereços de um canal, do melhor ao pior. Só links servem para o que é ao vivo.
 fn do_canal(v: &Value, altura: u32) -> Vec<Fonte> {
     let lista = [&v["streams"], &v["meta"]["streams"], &v["meta"]["videos"][0]["streams"]];
     let Some(lista) = lista.into_iter().find(|l| l.as_array().is_some_and(|a| !a.is_empty())) else {
         return Vec::new();
     };
     let r = Addon::default().das_fontes(&serde_json::json!({ "streams": lista }), None);
-    let mut fontes: Vec<Fonte> = r.fontes.into_iter().filter(|f| !eh_torrent(&f.url)).collect();
+    let mut fontes: Vec<Fonte> = r.fontes.into_iter().filter(|f| preparo(&f.url).is_none()).collect();
     // Sem qualidade anunciada, fica a ordem do addon.
     fontes.sort_by_key(|f| {
         let a = i64::from(f.altura.unwrap_or(0));
@@ -450,8 +453,53 @@ fn endereco_do_video(s: &Value, episodio: Option<(u16, u16)>) -> Option<Fonte> {
         let nome = s["behaviorHints"]["filename"].as_str().unwrap_or_default();
         return torrent::link(codigo, s["fileIdx"].as_u64(), nome, episodio, &ajudantes).map(Fonte::nova);
     }
-    let u = s["url"].as_str()?.trim();
-    eh_http(u).then(|| Fonte::nova(u))
+    let nome = || s["behaviorHints"]["filename"].as_str().unwrap_or_default().to_string();
+    let indice = s["fileIdx"].as_u64().map(|i| i as usize);
+    if let Some(u) = s["url"].as_str().map(str::trim) {
+        return (eh_http(u) || eh_ftp(u)).then(|| Fonte::nova(u));
+    }
+    if let Some(u) = s["nzbUrl"].as_str().map(str::trim) {
+        let alvo = noticias::Alvo {
+            nzb: u.into(),
+            servidores: textos(&s["servers"]),
+            indice,
+            nome: nome(),
+            episodio,
+        };
+        return eh_http(u).then(|| alvo.link()).flatten().map(Fonte::nova);
+    }
+    let partes = COMPACTADOS
+        .iter()
+        .find_map(|c| s[c].as_array().filter(|a| !a.is_empty()))?;
+    let partes: Option<Vec<String>> = partes
+        .iter()
+        .map(|p| {
+            let u = p["url"].as_str().or(p.as_str())?.trim();
+            (eh_http(u) || eh_ftp(u)).then(|| u.into())
+        })
+        .collect();
+    let alvo = pacote::Alvo {
+        partes: partes?,
+        indice,
+        contem: textos(&s["fileMustInclude"]),
+        nome: nome(),
+        episodio,
+    };
+    alvo.link().map(Fonte::nova)
+}
+
+/// Os campos do Stremio com as partes de um arquivo compactado.
+const COMPACTADOS: [&str; 5] = ["rarUrls", "zipUrls", "7zipUrls", "tgzUrls", "tarUrls"];
+
+/// Vídeo que precisa ser preparado antes de tocar, e quanto isso custa a mais que um link direto.
+fn preparo(url: &str) -> Option<(u8, &'static str)> {
+    if eh_torrent(url) {
+        Some((2, "torrent"))
+    } else if eh_pacote(url) {
+        Some((1, "compactado"))
+    } else {
+        eh_nzb(url).then_some((1, "Usenet"))
+    }
 }
 
 /// Um addon não manda o app abrir arquivos nem pastas de rede.
@@ -687,12 +735,14 @@ fn em_texto(b: u64) -> String {
 ///
 /// Dublado ou legendado, como o usuário escolheu, vale mais que a qualidade; depois vem a maior
 /// imagem até o limite. A lista não diz a qualidade dela, então um link direto em 1080p passa na
-/// frente e o resto fica de reserva. Um torrent nunca passa na frente de um link da lista ou de um
+/// frente e o resto fica de reserva. Compactados e Usenet vêm depois dos links e antes dos torrents,
+/// porque demoram mais a começar. Um torrent nunca passa na frente de um link da lista ou de um
 /// direto com essa qualidade.
 pub fn ordenar(da_lista: Vec<Fonte>, dos_addons: Vec<Fonte>, versao: &str, limite: u32) -> Vec<Fonte> {
     let quer = limite.min(1080);
     let lugar = |f: &Fonte| {
         let torrent = eh_torrent(&f.url);
+        let preparo = preparo(&f.url).map_or(0, |p| p.0);
         let boa = f.altura.is_some_and(|a| a >= quer && a <= limite);
         let grupo = if f.addon.is_none() {
             if f.nome.as_deref() == Some(versao) { 1 } else { 5 }
@@ -706,7 +756,7 @@ pub fn ordenar(da_lista: Vec<Fonte>, dos_addons: Vec<Fonte>, versao: &str, limit
                 _ => f.fala != Some(Fala::SoPortugues),
             };
             match (serve, boa) {
-                (true, true) if !torrent => 0,
+                (true, true) if preparo == 0 => 0,
                 (true, true) => 2,
                 (true, false) => 3,
                 (false, _) => 6,
@@ -714,7 +764,7 @@ pub fn ordenar(da_lista: Vec<Fonte>, dos_addons: Vec<Fonte>, versao: &str, limit
         };
         // Acima do limite, a menor; no resto, a maior.
         let a = i64::from(f.altura.unwrap_or(0));
-        (grupo, Reverse(if grupo == 7 { -a } else { a }), torrent)
+        (grupo, Reverse(if grupo == 7 { -a } else { a }), preparo)
     };
     let mut v: Vec<Fonte> = da_lista.into_iter().chain(dos_addons).collect();
     v.sort_by_key(lugar);
@@ -819,6 +869,27 @@ mod testes {
         r[2].altura = Some(1080);
         assert_eq!(ordem(&r), ["https://v", "https://l", "magnet:?x", "magnet:?x"]);
         assert_eq!(episodio("tt1234567"), None);
+    }
+
+    #[test]
+    fn compactados_ftp_e_usenet() {
+        let conta = "nntps://eu:senha@news.com:563/20";
+        let v = json!({"streams": [
+            {"zipUrls": [{"url": "https://v.com/a.zip", "bytes": 3}], "fileIdx": 1, "name": "1080p", "title": "Dublado"},
+            {"nzbUrl": "https://v.com/a.nzb", "servers": [conta], "name": "1080p", "title": "Dublado"},
+            {"url": "ftp://eu:s@v.com/a.mkv", "name": "1080p", "title": "Dublado"},
+            {"rarUrls": [{"url": "https://v.com/a.rar"}, {"url": "file:C:/b.rar"}]},
+            {"nzbUrl": "https://v.com/sem-servidor.nzb"}, {"nzbUrl": "file:C:/a.nzb", "servers": [conta]},
+            {"tarUrls": []}]});
+        let r = addon().das_fontes(&v, None).fontes;
+        let nomes: Vec<_> = r.iter().filter_map(|f| f.nome.as_deref()).collect();
+        assert_eq!(nomes.len(), 3);
+        assert!(nomes[0].contains("compactado") && nomes[1].contains("Usenet") && !nomes.concat().contains("senha"));
+        let v = ordenar(Vec::new(), r, "Dublado", 1080);
+        assert!(v[0].url.starts_with("ftp:") && v[1].url.starts_with("pacote:") && v[2].url.starts_with("nzb:"));
+        // Na TV ao vivo, só o que abre na hora.
+        let canal = json!({"streams": [{"zipUrls": [{"url": "https://v.com/a.zip"}]}, {"url": "https://v.com/a.ts"}]});
+        assert_eq!(do_canal(&canal, 1080).len(), 1);
     }
 
     #[test]
