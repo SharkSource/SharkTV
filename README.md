@@ -36,9 +36,11 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 - **Ao vivo**: canais por categoria e guia de programação em grade. Dá para pausar e voltar até uma hora
   do que já passou.
 - **Gravação** de canais, na hora ou marcada pelo guia, em arquivos `.mkv` na pasta *Vídeos\SharkTV*.
+- **Gravar a série**: marque uma vez no guia e todos os episódios seguintes são gravados, sem repetir as
+  reprises. Quando o guia não descreve cada episódio, vale uma exibição por dia.
 - **Lembretes**: o Windows avisa quando um programa do guia ou um jogo marcado vai começar. Com as
   notificações do Windows desligadas, o aviso aparece no próprio app. Avisos e gravações marcadas
-  dependem do SharkTV aberto na hora.
+  dependem do SharkTV aberto ou perto do relógio, com o computador ligado.
 - **Filmes e séries**: animes, doramas, novelas e infantil em abas próprias; filtros de gênero, ano e
   nota; ordem por popularidade, nome, ano ou nota; nota do IMDb, classificação e país na página de cada título.
 - **Eventos**: jogos do dia por horário, com placar e o canal da sua lista que passa cada um.
@@ -49,6 +51,8 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
   troca de áudio e de fonte, preencher a tela e teclas de mídia do Windows. A fonte que funcionou é
   lembrada, e as que falham são puladas.
 - **Séries**: botão para pular a abertura (ou pulo automático, em *Ajustes*) e contagem para o próximo episódio.
+- **Perto do relógio**: fechar a janela não encerra o app, que continua avisando e gravando. Clique no ícone
+  para voltar, ou com o botão direito para encerrar. Dá para mudar em *Ajustes*.
 - **Janelinha** por cima das outras janelas e **timer para dormir**.
 - **Legendas de fora**: arquivo `.srt`, `.vtt` ou `.zip` do computador, com ajuste de sincronia.
 - **Som Dolby** (AC-3 e E-AC-3) em estéreo ou 5.1, sem depender de codec instalado no Windows.
@@ -64,6 +68,7 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 | `Page Up` `Page Down` | Canal ou episódio seguinte e anterior |
 | `Backspace` | Volta ao último canal |
 | `S` | Pula a abertura, o resumo ou os créditos |
+| `A` | Marca o começo e, na segunda vez, o fim da abertura |
 | `I` | Janelinha |
 | `G` `H` | Mostra a legenda 0,5 s antes ou depois |
 | `M` | Sem som |
@@ -85,7 +90,8 @@ os parecidos são escolhidos pelos gêneros e pela nota.
 
 Os pontos de abertura vêm do [TheIntroDB](https://theintrodb.org) e do [IntroDB](https://introdb.app), bases
 abertas preenchidas por quem assiste. Só aparecem nos episódios que alguém já marcou, e podem ficar fora do
-lugar se o seu vídeo tiver outro corte.
+lugar se o seu vídeo tiver outro corte. Nesse caso, ou quando ninguém marcou, use a tecla `A` ou o botão da
+bandeira no começo e no fim da abertura: a marca fica só no seu computador e vale para a temporada.
 
 ## Privacidade
 

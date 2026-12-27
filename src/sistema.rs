@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 /// O mesmo número usado no `build.rs`.
-const ICONE: usize = 1;
+pub const ICONE: usize = 1;
 
 pub fn por_icone(janela: *mut c_void) {
     let h = HWND(janela);
@@ -242,6 +242,13 @@ pub fn trazer(janela: isize) {
         }
         _ = SetForegroundWindow(h);
     }
+}
+
+/// Se o usuário pode estar vendo a janela.
+pub fn a_vista(janela: isize) -> bool {
+    let h = HWND(janela as *mut c_void);
+    // SAFETY: só consulta a janela do próprio app.
+    unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
 }
 
 /// Pisca o botão na barra de tarefas até o usuário abrir a janela.

@@ -1,7 +1,7 @@
 //! Arquivos do app em `%APPDATA%\SharkTV`, cifrados para o usuário do Windows (DPAPI).
 
-use crate::formato::Fonte;
 use crate::formato::acervo::TipoTitulo;
+use crate::formato::{Fonte, normalizar};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -115,6 +115,13 @@ pub struct Dados {
     pub pular_aberturas: bool,
     /// Programas e jogos com aviso ou gravação marcada.
     pub marcados: Vec<Marcado>,
+    /// Séries do guia gravadas sozinhas.
+    pub seguidas: Vec<Seguida>,
+    /// Aberturas marcadas pelo usuário.
+    pub aberturas: Vec<Abertura>,
+    pub ao_fechar: AoFechar,
+    /// Já explicou que continua perto do relógio.
+    pub avisou_relogio: bool,
     /// Do título ou canal, a fonte que tocou bem por último. São só resumos dos nomes e endereços.
     pub fontes_boas: Vec<(u64, u64)>,
 }
@@ -129,6 +136,47 @@ pub struct Marcado {
     pub fim: i64,
     /// Grava em vez de só avisar.
     pub gravar: bool,
+    /// Marcado sozinho por uma série seguida: por onde o episódio é reconhecido.
+    #[serde(default)]
+    pub serie: Vec<u64>,
+}
+
+/// Série do guia com todos os episódios gravados.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seguida {
+    pub canal: String,
+    pub nome: String,
+    /// Os episódios já gravados ou dispensados.
+    pub feitos: Vec<u64>,
+}
+
+/// Abertura marcada em um episódio, em segundos. Vale para os outros da temporada.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Abertura {
+    pub serie: String,
+    pub temporada: u16,
+    pub episodio: u16,
+    pub inicio: f64,
+    pub fim: f64,
+    /// As bases da internet tinham outra: nos vizinhos, esta também vale mais.
+    pub corrige: bool,
+}
+
+/// O que o botão de fechar da janela faz.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AoFechar {
+    /// Continua perto do relógio.
+    #[default]
+    Ficar,
+    /// Só continua com algo marcado ou gravando.
+    SeMarcado,
+    Sair,
+}
+
+impl Seguida {
+    fn eh(&self, canal: &str, nome: &str) -> bool {
+        self.canal == canal && normalizar(&self.nome) == normalizar(nome)
+    }
 }
 
 /// Número que resume um texto, para lembrar dele sem guardá-lo.
@@ -156,6 +204,10 @@ impl Default for Dados {
             rever_canal: 30,
             pular_aberturas: false,
             marcados: Vec::new(),
+            seguidas: Vec::new(),
+            aberturas: Vec::new(),
+            ao_fechar: AoFechar::default(),
+            avisou_relogio: false,
             fontes_boas: Vec::new(),
         }
     }
@@ -163,6 +215,8 @@ impl Default for Dados {
 
 const MAXIMO_CONTINUAR: usize = 40;
 const MAXIMO_FONTES: usize = 500;
+/// Episódios lembrados de cada série seguida.
+const MAXIMO_FEITOS: usize = 1000;
 /// Menos que isto foi só uma espiada, em segundos.
 const MINIMO_CONTINUAR: u32 = 10;
 
@@ -245,12 +299,66 @@ impl Dados {
         self.marcados.sort_by_key(|m| m.inicio);
     }
 
+    /// Um episódio de série desmarcado não volta com o próximo guia.
     pub fn desmarcar(&mut self, canal: &str, inicio: i64) {
+        if let Some(m) = self.marcado(canal, inicio).cloned() {
+            self.anotar_episodio(canal, &m.nome, &m.serie);
+        }
         self.marcados.retain(|m| m.canal != canal || m.inicio != inicio);
     }
 
     pub fn marcado(&self, canal: &str, inicio: i64) -> Option<&Marcado> {
         self.marcados.iter().find(|m| m.canal == canal && m.inicio == inicio)
+    }
+
+    pub fn segue(&self, canal: &str, nome: &str) -> bool {
+        self.seguidas.iter().any(|s| s.eh(canal, nome))
+    }
+
+    pub fn seguir(&mut self, canal: &str, nome: &str, sim: bool) {
+        self.seguidas.retain(|s| !s.eh(canal, nome));
+        if sim {
+            self.seguidas.push(Seguida {
+                canal: canal.into(),
+                nome: nome.into(),
+                feitos: Vec::new(),
+            });
+        } else {
+            let n = normalizar(nome);
+            self.marcados
+                .retain(|m| m.serie.is_empty() || m.canal != canal || normalizar(&m.nome) != n);
+        }
+    }
+
+    /// O episódio foi gravado ou dispensado.
+    pub fn anotar_episodio(&mut self, canal: &str, nome: &str, chaves: &[u64]) {
+        if let Some(s) = self.seguidas.iter_mut().find(|s| s.eh(canal, nome)) {
+            for c in chaves {
+                if !s.feitos.contains(c) {
+                    s.feitos.push(*c);
+                }
+            }
+            let sobra = s.feitos.len().saturating_sub(MAXIMO_FEITOS);
+            s.feitos.drain(..sobra);
+        }
+    }
+
+    /// A abertura marcada neste episódio ou, sem ela, no mais próximo da temporada.
+    pub fn abertura(&self, serie: &str, (temporada, episodio): (u16, u16)) -> Option<&Abertura> {
+        self.aberturas
+            .iter()
+            .filter(|a| a.serie == serie && a.temporada == temporada)
+            .min_by_key(|a| a.episodio.abs_diff(episodio))
+    }
+
+    pub fn marcar_abertura(&mut self, a: Abertura) {
+        self.apagar_abertura(&a.serie, (a.temporada, a.episodio));
+        self.aberturas.push(a);
+    }
+
+    pub fn apagar_abertura(&mut self, serie: &str, (temporada, episodio): (u16, u16)) {
+        self.aberturas
+            .retain(|a| a.serie != serie || a.temporada != temporada || a.episodio != episodio);
     }
 
     /// A fonte que funcionou da última vez, se ainda está entre estas.
@@ -294,6 +402,11 @@ impl Dados {
         for v in &mut self.vistos {
             if v.titulo == de && v.serie == serie {
                 v.titulo = para.into();
+            }
+        }
+        for a in &mut self.aberturas {
+            if serie && a.serie == de {
+                a.serie = para.into();
             }
         }
     }
@@ -340,6 +453,17 @@ impl Dados {
         for m in c.dados.marcados {
             if self.marcado(&m.canal, m.inicio).is_none() {
                 self.marcar(m);
+            }
+        }
+        for s in c.dados.seguidas {
+            if !self.segue(&s.canal, &s.nome) {
+                self.seguidas.push(s);
+            }
+        }
+        for a in c.dados.aberturas {
+            let onde = (a.temporada, a.episodio);
+            if self.abertura(&a.serie, onde).is_none_or(|x| x.episodio != a.episodio) {
+                self.aberturas.push(a);
             }
         }
         self.ultimo_canal = self.ultimo_canal.take().or(c.dados.ultimo_canal);
@@ -511,6 +635,7 @@ mod testes {
             inicio: 100,
             fim: 200,
             gravar,
+            serie: Vec::new(),
         };
         d.marcar(m(false));
         d.marcar(m(true));
@@ -553,5 +678,27 @@ mod testes {
         assert_eq!((b.favoritos.len(), b.vistos.len(), b.listas.len()), (3, 1, 1));
         assert!(b.importar("{}").is_err());
         assert!(b.importar("#EXTM3U").is_err());
+    }
+
+    #[test]
+    fn abertura_vale_para_a_temporada() {
+        let a = |episodio, inicio| Abertura {
+            serie: "S".into(),
+            temporada: 1,
+            episodio,
+            inicio,
+            fim: inicio + 40.0,
+            corrige: false,
+        };
+        let mut d = Dados::default();
+        d.marcar_abertura(a(2, 60.0));
+        d.marcar_abertura(a(8, 90.0));
+        let inicio = |d: &Dados, onde| d.abertura("S", onde).map(|a| a.inicio);
+        assert_eq!((inicio(&d, (1, 1)), inicio(&d, (1, 7))), (Some(60.0), Some(90.0)));
+        assert_eq!((inicio(&d, (2, 1)), d.abertura("X", (1, 1))), (None, None));
+        d.marcar_abertura(a(2, 70.0));
+        assert_eq!((d.aberturas.len(), inicio(&d, (1, 2))), (2, Some(70.0)));
+        d.apagar_abertura("S", (1, 2));
+        assert_eq!(inicio(&d, (1, 2)), Some(90.0));
     }
 }

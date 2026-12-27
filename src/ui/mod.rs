@@ -11,6 +11,8 @@ mod sugestoes;
 mod tema;
 mod tocador;
 
+use crate::aviso;
+use crate::bandeja::{self, Pedido};
 use crate::midia::{Botao, Midia};
 use crate::sistema::{self, Arquivo};
 use ajustes::Formulario;
@@ -19,7 +21,7 @@ use cartoes::Capa;
 use gravacoes::Gravado;
 use nucleo::atualizacao::{self, Nova};
 use nucleo::biblioteca::{self, Conteudo, Parte, Titulo};
-use nucleo::dados::{Dados, Favorito, Legenda, Lista, Marcado};
+use nucleo::dados::{AoFechar, Dados, Favorito, Legenda, Lista, Marcado};
 use nucleo::formato::acervo::{Destaque, Detalhes, Episodio, Fichas, TipoTitulo, Versao, marca};
 use nucleo::formato::catalogo::{CATEGORIAS, Radio};
 use nucleo::formato::guia::Guia;
@@ -166,6 +168,9 @@ pub enum Acao {
     /// Canal e começo do programa.
     Desmarcar(String, i64),
     FecharLembrete,
+    /// Grava ou deixa de gravar todos os episódios: canal e nome no guia.
+    Seguir(String, String, bool),
+    AoFechar(AoFechar),
     PararGravacao(u32),
     AbrirGravado(PathBuf),
     PastaDeGravacoes,
@@ -247,6 +252,10 @@ pub enum Message {
     Contagem,
     Provada(u32),
     Dormir,
+    /// A janela ou o ícone perto do relógio.
+    Bandeja(Pedido),
+    /// Some com o recado sobre o vídeo.
+    Nota,
     Falas(u32, String, std::result::Result<Vec<Fala>, String>),
     /// Uma gravação terminou ou andou.
     Gravacoes,
@@ -610,6 +619,7 @@ impl Component for Janela {
                 | Message::Contagem
                 | Message::Provada(_)
                 | Message::Falas(..)
+                | Message::Nota
                 | Message::Midia(_)
                 | Message::Acao(Acao::Player(_))
                 | Message::Digitou(_)
@@ -624,6 +634,7 @@ impl Component for Janela {
             Message::Parte(..) => {}
             Message::Carregou(n) if n == self.carga => {
                 self.carregando = false;
+                self.acertar_series();
                 self.conferir_marcados(context);
             }
             Message::Carregou(_) | Message::Nada => {}
@@ -631,6 +642,8 @@ impl Component for Janela {
             Message::Esquema(e) => self.esquema = e,
             Message::Pronta(h) => {
                 self.janela = h;
+                let envio = context.completion();
+                bandeja::ligar(h, move |p| _ = envio.clone().complete(Message::Bandeja(p)));
                 self.conferir_marcados(context);
             }
             Message::Digitou(t) => {
@@ -746,10 +759,16 @@ impl Component for Janela {
             Message::Provada(vez) => self.fonte_provada(vez),
             Message::Dormir => self.hora_de_dormir(),
             Message::Falas(vez, nome, r) => self.falas_chegaram(vez, nome, r),
+            Message::Bandeja(p) => self.da_bandeja(p),
+            Message::Nota => {
+                if let Some(t) = &mut self.player {
+                    t.nota = None;
+                }
+            }
             Message::Gravacoes => self.gravacoes_mudaram(context),
             Message::Marcados => self.conferir_marcados(context),
             Message::DoAviso(canal) => {
-                sistema::trazer(self.janela);
+                bandeja::mostrar(self.janela, true);
                 self.agir(Acao::Assistir(canal), context);
             }
             Message::Sugestoes(n, v) if n == self.sugerindo => self.montar_sugestoes(v),
@@ -1122,6 +1141,8 @@ impl Janela {
                 self.conferir_marcados(context);
             }
             Acao::FecharLembrete => self.lembrete = None,
+            Acao::Seguir(canal, nome, sim) => self.seguir(&canal, &nome, sim, context),
+            Acao::AoFechar(a) => self.mudar_dados(|d| d.ao_fechar = a),
             Acao::PararGravacao(id) => self.parar_gravacao(id),
             Acao::AbrirGravado(c) => self.abrir_gravado(c, context),
             Acao::PastaDeGravacoes => sistema::abrir_pasta(&sistema::pasta_de_gravacoes()),
@@ -1256,6 +1277,35 @@ impl Janela {
         self.versao += 1;
         if let Err(e) = self.dados.salvar() {
             self.avisar(format!("Não foi possível guardar os seus dados: {e}."));
+        }
+    }
+
+    /// Fechar, no botão da janela, só esconde; o ícone perto do relógio traz de volta ou encerra.
+    fn da_bandeja(&mut self, p: Pedido) {
+        let fica = match self.dados.ao_fechar {
+            AoFechar::Ficar => true,
+            AoFechar::SeMarcado => {
+                !(self.dados.marcados.is_empty() && self.dados.seguidas.is_empty() && self.gravacoes.is_empty())
+            }
+            AoFechar::Sair => false,
+        };
+        match p {
+            Pedido::Abrir => bandeja::mostrar(self.janela, true),
+            Pedido::Fechar if fica => {
+                self.fechar_player();
+                if !bandeja::esconder(self.janela, &self.situacao()) {
+                    bandeja::sair(self.janela);
+                } else if !self.dados.avisou_relogio && aviso::ligado() {
+                    self.mudar_dados(|d| d.avisou_relogio = true);
+                    _ = aviso::mostrar(
+                        "O SharkTV continua perto do relógio",
+                        "Assim ele avisa e grava na hora. Para encerrar, clique no ícone com o botão direito.",
+                        None,
+                        || (),
+                    );
+                }
+            }
+            Pedido::Fechar | Pedido::Sair => bandeja::sair(self.janela),
         }
     }
 

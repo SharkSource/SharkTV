@@ -148,6 +148,7 @@ fn lembrete(j: &Jogo, dados: &Dados, e: &Enviar) -> Option<View> {
         inicio: j.inicio,
         fim: j.inicio + JOGO,
         gravar: false,
+        serie: Vec::new(),
     };
     let nome = format!("Avisar ou gravar {}", m.nome);
     let desenho = match marcado {
@@ -162,7 +163,7 @@ fn lembrete(j: &Jogo, dados: &Dados, e: &Enviar) -> Option<View> {
             .padding(0.0)
             .automation_name(&nome)
             .content(desenho)
-            .menu(menu_de_acoes(opcoes(&m, marcado), e))
+            .menu(menu_de_acoes(opcoes(&m, marcado, None), e))
             .tooltip(match marcado {
                 Some(m) if m.gravar => "Vai ser gravado",
                 Some(_) => "Com aviso",

@@ -67,14 +67,23 @@ begin
   Result := ExpandConstant('{param:ABRIR|0}') = '1';
 end;
 
-{ Primeiro pede para fechar, para o ponto do filme ser guardado; só depois força. }
+{ Primeiro pede para fechar, para o ponto do filme e as gravações serem guardados; só depois força.
+  O botão de fechar pode só esconder o app perto do relógio, e por isso há um pedido próprio. }
 procedure EncerrarPrograma;
 var
-  Codigo: Integer;
+  Codigo, Vez: Integer;
 begin
+  PostBroadcastMessage(RegisterWindowMessage('SharkTV.Sair'), 0, 0);
+  Sleep(300);
   if Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM SharkTV.exe', '', SW_HIDE, ewWaitUntilTerminated, Codigo) and (Codigo = 0) then
   begin
-    Sleep(2000);
+    { As gravações têm até 5 segundos para fechar o arquivo. }
+    for Vez := 1 to 12 do
+    begin
+      Sleep(500);
+      if not Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM SharkTV.exe', '', SW_HIDE, ewWaitUntilTerminated, Codigo) or (Codigo <> 0) then
+        Break;
+    end;
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM SharkTV.exe', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
     Sleep(500);
   end;

@@ -9,4 +9,5 @@ pub mod notas;
 pub mod player;
 pub mod rede;
 pub mod relacionados;
+pub mod seguidas;
 pub mod trechos;

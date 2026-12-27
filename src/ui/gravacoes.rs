@@ -4,11 +4,12 @@ use super::paginas::{pagina, recado, rolagem};
 use super::tema::*;
 use super::tocador::Item;
 use super::{Acao, Enviar, Janela, Message, ao, duracao};
-use crate::{aviso, sistema};
+use crate::{aviso, bandeja, sistema};
 use nucleo::dados::Marcado;
-use nucleo::formato::Canal;
+use nucleo::formato::{Canal, normalizar};
 use nucleo::jogos;
 use nucleo::player::{Gravacao, Gravar, SEGUNDO, Tempo};
+use nucleo::seguidas;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows_reactor::*;
@@ -19,6 +20,8 @@ const ANTES: i64 = 60;
 const DEPOIS: i64 = 180;
 /// Por quanto tempo o lembrete fica na janela.
 const LEMBRETE: Duration = Duration::from_secs(120);
+/// Tamanho comum de uma hora de canal em 1080p, para dar uma ideia do espaço.
+const POR_HORA: i64 = 2;
 /// Quanto dura um jogo, com intervalo e acréscimos.
 pub const JOGO: i64 = 2 * 3600 + 900;
 
@@ -63,8 +66,9 @@ fn quando(m: i64) -> String {
     format!("{}, {}", super::grade::nome_do_dia(m), sistema::hora(m))
 }
 
-/// Opções de um programa que ainda vai passar.
-pub fn opcoes(m: &Marcado, marcado: Option<&Marcado>) -> Vec<(String, Acao)> {
+/// Opções de um programa que ainda vai passar. `segue` diz se todos os episódios dele são gravados;
+/// um jogo não tem episódios.
+pub fn opcoes(m: &Marcado, marcado: Option<&Marcado>, segue: Option<bool>) -> Vec<(String, Acao)> {
     let com = |gravar| Acao::Marcar(Marcado { gravar, ..m.clone() });
     let mut v = Vec::new();
     if marcado.is_none_or(|x| x.gravar) {
@@ -74,8 +78,20 @@ pub fn opcoes(m: &Marcado, marcado: Option<&Marcado>) -> Vec<(String, Acao)> {
         v.push((format!("Gravar de {}", m.canal), com(true)));
     }
     if let Some(x) = marcado {
-        let nome = if x.gravar { "Não gravar mais" } else { "Tirar o aviso" };
+        let nome = match (x.gravar, x.serie.is_empty()) {
+            (true, true) => "Não gravar mais",
+            (true, false) => "Não gravar este episódio",
+            _ => "Tirar o aviso",
+        };
         v.push((nome.into(), Acao::Desmarcar(m.canal.clone(), m.inicio)));
+    }
+    if let Some(s) = segue {
+        let nome = if s {
+            "Parar de gravar a série"
+        } else {
+            "Gravar todos os episódios"
+        };
+        v.push((nome.into(), Acao::Seguir(m.canal.clone(), m.nome.clone(), !s)));
     }
     v
 }
@@ -185,6 +201,7 @@ impl Janela {
             self.ler_gravados();
         }
         self.acompanhar_gravacoes(context);
+        bandeja::dica(self.janela, &self.situacao());
     }
 
     pub(super) fn acompanhar_gravacoes(&mut self, context: &ComponentContext<Self>) {
@@ -224,9 +241,12 @@ impl Janela {
 
     pub(super) fn marcar(&mut self, m: Marcado, context: &ComponentContext<Self>) {
         self.recado(if m.gravar {
-            format!("{} será gravado. O SharkTV precisa estar aberto na hora.", m.nome)
+            format!("{} será gravado, com o SharkTV aberto ou perto do relógio.", m.nome)
         } else if aviso::ligado() {
-            format!("O Windows avisa quando {} for começar, com o SharkTV aberto.", m.nome)
+            format!(
+                "O Windows avisa quando {} for começar, com o SharkTV aberto ou perto do relógio.",
+                m.nome
+            )
         } else {
             format!(
                 "As notificações do Windows estão desligadas: o aviso de {} aparece aqui, no SharkTV.",
@@ -235,6 +255,70 @@ impl Janela {
         });
         self.mudar_dados(|d| d.marcar(m));
         self.conferir_marcados(context);
+    }
+
+    /// Refaz as marcas das séries com o guia de agora.
+    pub(super) fn acertar_series(&mut self) {
+        if self.dados.seguidas.is_empty() {
+            return;
+        }
+        let v = seguidas::marcados(&self.dados, &self.guia, sistema::agora(), sistema::fuso());
+        if v != self.dados.marcados {
+            self.mudar_dados(|d| d.marcados = v);
+        }
+    }
+
+    pub(super) fn seguir(&mut self, canal: &str, nome: &str, sim: bool, context: &ComponentContext<Self>) {
+        self.mudar_dados(|d| d.seguir(canal, nome, sim));
+        if sim {
+            // O que já está sendo gravado conta como feito.
+            let agora = sistema::agora();
+            if let Some(p) = self.guia.agora(canal, agora).0.filter(|p| p.2 == nome).cloned()
+                && self.gravando(canal).is_some()
+            {
+                self.mudar_dados(|d| d.anotar_episodio(canal, nome, &seguidas::chaves(&p, sistema::fuso())));
+            }
+        }
+        self.acertar_series();
+        self.recado(if sim {
+            let (n, horas) = self.por_vir(canal, nome);
+            match n {
+                0 => format!("{nome}: nenhum episódio novo no guia por enquanto. Os próximos serão gravados."),
+                1 => format!("{nome}: 1 episódio no guia será gravado, e os próximos também."),
+                _ => format!(
+                    "{nome}: {n} episódios no guia serão gravados, cerca de {} GB, e os próximos também.",
+                    (horas * POR_HORA).max(1)
+                ),
+            }
+        } else {
+            format!("{nome} não será mais gravado. O que já foi gravado fica.")
+        });
+        self.conferir_marcados(context);
+    }
+
+    /// Quantos episódios de uma série seguida estão marcados, e as horas somadas.
+    fn por_vir(&self, canal: &str, nome: &str) -> (usize, i64) {
+        let nome = normalizar(nome);
+        let v = self.dados.marcados.iter();
+        let v = v.filter(|m| !m.serie.is_empty() && m.canal == canal && normalizar(&m.nome) == nome);
+        let (n, s) = v.fold((0, 0), |(n, s), m| (n + 1, s + m.fim - m.inicio + DEPOIS));
+        (n, (s + 1800) / 3600)
+    }
+
+    /// Texto do ícone perto do relógio: o que grava ou o próximo marcado.
+    pub(super) fn situacao(&self) -> String {
+        if let Some((_, g)) = self.gravacoes.first() {
+            let nome = if g.programa.is_empty() { &g.canal } else { &g.programa };
+            let mais = match self.gravacoes.len() {
+                1 => String::new(),
+                n => format!(" e mais {}", n - 1),
+            };
+            return format!("SharkTV: gravando {nome}{mais}");
+        }
+        match self.dados.marcados.first() {
+            Some(m) => format!("SharkTV: {}, {}", m.nome, quando(m.inicio).to_lowercase()),
+            None => "SharkTV".into(),
+        }
     }
 
     /// Avisa e grava o que chegou a hora, e volta a conferir na próxima.
@@ -253,12 +337,16 @@ impl Janela {
         for m in vencidos {
             if m.fim <= agora {
                 if m.gravar {
-                    self.avisar(format!("{} não foi gravado: o SharkTV estava fechado na hora.", m.nome));
+                    self.avisar(format!(
+                        "{} não foi gravado: o SharkTV estava fechado ou o computador, suspenso.",
+                        m.nome
+                    ));
                 }
             } else if m.gravar {
                 match self.canais.iter().find(|c| c.nome == m.canal).cloned() {
                     Some(c) => {
                         let primeira = self.fonte_inicial(&Item::Canal(c.clone()), &nucleo::dados::tocaveis(&c.fontes));
+                        self.anotar_na_serie(&m.canal, m.inicio, &m.serie);
                         self.gravar(&c, m.nome, Some(m.fim + DEPOIS), None, primeira, context);
                     }
                     None => self.avisar(format!("{} não foi gravado: {} saiu da lista.", m.nome, m.canal)),
@@ -272,8 +360,15 @@ impl Janela {
                 };
                 let clicou = move || _ = envio.clone().complete(Message::DoAviso(canal.clone()));
                 if !aviso::ligado() || aviso::mostrar(&m.nome, &detalhe, Some("Assistir"), clicou).is_err() {
+                    // Quem não está vendo a janela precisa de mais tempo para chegar nela.
+                    let espera = if sistema::a_vista(self.janela) {
+                        LEMBRETE
+                    } else {
+                        bandeja::mostrar(self.janela, false);
+                        Duration::from_secs((m.fim - agora).clamp(120, 3600) as u64)
+                    };
                     self.lembrete = Some((m, detalhe));
-                    self._lembrete = Some(context.set_timeout(LEMBRETE, Message::Acao(Acao::FecharLembrete)));
+                    self._lembrete = Some(context.set_timeout(espera, Message::Acao(Acao::FecharLembrete)));
                     sistema::piscar(self.janela);
                 }
             }
@@ -282,6 +377,20 @@ impl Janela {
         self._marcados = falta.map(|s| {
             let s = Duration::from_secs(s.clamp(5, 3600) as u64);
             context.set_timeout(s, Message::Marcados)
+        });
+        bandeja::dica(self.janela, &self.situacao());
+    }
+
+    /// Um episódio de série seguida, marcado por ela ou à mão, não é gravado de novo na reprise.
+    pub(super) fn anotar_na_serie(&mut self, canal: &str, inicio: i64, chaves: &[u64]) {
+        let p = self.guia.grade(canal).iter().find(|p| p.0 == inicio).cloned();
+        let Some(p) = p.filter(|p| self.dados.segue(canal, &p.2)) else {
+            return;
+        };
+        let novas = seguidas::chaves(&p, sistema::fuso());
+        self.mudar_dados(|d| {
+            d.anotar_episodio(canal, &p.2, chaves);
+            d.anotar_episodio(canal, &p.2, &novas);
         });
     }
 
@@ -413,6 +522,30 @@ impl Janela {
                 ),
             ));
         }
+        if !self.dados.seguidas.is_empty() {
+            v.push(keyed("series", grupo("Séries")));
+        }
+        for s in &self.dados.seguidas {
+            let detalhe = match self.por_vir(&s.canal, &s.nome).0 {
+                0 => format!("Todos os episódios em {} · nenhum novo no guia", s.canal),
+                1 => format!("Todos os episódios em {} · 1 no guia", s.canal),
+                n => format!("Todos os episódios em {} · {n} no guia", s.canal),
+            };
+            let tirar = botao_icone(
+                glifo::FECHAR,
+                &format!("Parar de gravar a série {}", s.nome),
+                ao(e, Acao::Seguir(s.canal.clone(), s.nome.clone(), false)),
+            );
+            v.push(keyed(
+                format!("s{}{}", s.canal, s.nome),
+                item(
+                    icone(glifo::SERIES, 16.0).into(),
+                    &s.nome,
+                    detalhe,
+                    vec![keyed("tirar", tirar)],
+                ),
+            ));
+        }
         if !self.dados.marcados.is_empty() {
             v.push(keyed("marcados", grupo("Marcados")));
         }
@@ -470,7 +603,7 @@ impl Janela {
         let corpo: View = if v.is_empty() {
             recado(
                 "Nada gravado ainda",
-                "Grave pelo botão no player ou clique em um programa do guia para marcar. O SharkTV precisa estar aberto na hora.",
+                "Grave pelo botão no player ou clique em um programa do guia para marcar. O SharkTV precisa estar aberto ou perto do relógio na hora.",
                 &c,
             )
         } else {
@@ -505,9 +638,18 @@ mod testes {
             inicio: 1,
             fim: 2,
             gravar: false,
+            serie: vec![],
         };
-        let nomes = |x: Option<&Marcado>| opcoes(&m, x).into_iter().map(|o| o.0).collect::<Vec<_>>();
+        let nomes = |x: Option<&Marcado>| opcoes(&m, x, None).into_iter().map(|o| o.0).collect::<Vec<_>>();
         assert_eq!(nomes(None), ["Avisar quando começar", "Gravar de A"]);
         assert_eq!(nomes(Some(&m)), ["Gravar de A", "Tirar o aviso"]);
+        let da_serie = Marcado {
+            gravar: true,
+            serie: vec![1],
+            ..m.clone()
+        };
+        let v = opcoes(&m, Some(&da_serie), Some(true));
+        assert_eq!(v[1].0, "Não gravar este episódio");
+        assert_eq!(v[2].0, "Parar de gravar a série");
     }
 }

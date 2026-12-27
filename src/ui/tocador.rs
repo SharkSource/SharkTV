@@ -86,6 +86,12 @@ pub enum Controle {
     Dormir(Option<u64>),
     DormirNoFim,
     Gravar(Quanto),
+    /// Grava ou deixa de gravar todos os episódios do programa de agora.
+    Seguir(bool),
+    /// O começo e, na segunda vez, o fim da abertura.
+    MarcarAbertura,
+    CancelarMarca,
+    ApagarMarca,
     PularTrecho,
     AbrirLegenda,
     FecharErro,
@@ -119,7 +125,14 @@ pub struct Tocador {
     pub pequena: bool,
     /// Muda a cada vídeo ou canal; descarta respostas atrasadas.
     pub vez: u32,
+    /// Os das bases da internet, sem a marca do usuário.
+    pub da_base: Vec<Trecho>,
     pub trechos: Vec<Trecho>,
+    /// Começo da abertura que está sendo marcada.
+    pub marcando: Option<f64>,
+    /// Recado curto sobre o vídeo.
+    pub nota: Option<String>,
+    pub some_nota: Option<ComponentTimer>,
     /// Os códigos já consultados para achar os trechos.
     pub codigos: Option<(Option<u32>, Option<String>)>,
     /// O trecho em que o vídeo está.
@@ -152,6 +165,7 @@ pub fn tecla(k: VirtualKey) -> Option<Controle> {
         VirtualKey::BACK => Controle::Ultimo,
         VirtualKey::I => Controle::Janelinha,
         VirtualKey::S => Controle::PularTrecho,
+        VirtualKey::A => Controle::MarcarAbertura,
         VirtualKey::G => Controle::AtrasarLegenda(-MEIO_SEGUNDO),
         VirtualKey::H => Controle::AtrasarLegenda(MEIO_SEGUNDO),
         _ => return None,
@@ -269,7 +283,11 @@ impl Janela {
                 pular: None,
                 pequena: false,
                 vez: 0,
+                da_base: Vec::new(),
                 trechos: Vec::new(),
+                marcando: None,
+                nota: None,
+                some_nota: None,
                 codigos: None,
                 trecho: None,
                 desde_trecho: None,
@@ -292,7 +310,8 @@ impl Janela {
             t.vez = self.pedidos;
             t.fontes = fontes;
             t.alvo = None;
-            (t.trechos, t.pulados) = (Vec::new(), Vec::new());
+            (t.da_base, t.trechos, t.pulados) = (Vec::new(), Vec::new(), Vec::new());
+            (t.marcando, t.nota) = (None, None);
             (t.codigos, t.trecho, t.desde_trecho) = (None, None, None);
             (t.fronteira, t.passo, t.provada) = (None, None, None);
             (t.contagem, t.erro_legenda) = (None, None);
@@ -651,6 +670,10 @@ impl Janela {
             }
             Controle::DormirNoFim => self.programar_sono(Some(Dormir::FimDoEpisodio), context),
             Controle::Gravar(q) => self.gravar_aberto(q, context),
+            Controle::Seguir(sim) => self.seguir_aberto(sim, context),
+            Controle::MarcarAbertura => self.marcar_abertura(context),
+            Controle::CancelarMarca => t.marcando = None,
+            Controle::ApagarMarca => self.apagar_abertura(context),
             Controle::PularTrecho => self.pular_trecho(context),
             Controle::AbrirLegenda => self.abrir_legenda(context),
             Controle::FecharErro => t.erro_legenda = None,
@@ -716,6 +739,9 @@ impl Janela {
         }
         if let Some(b) = self.botao_de_pular(t, &e) {
             camadas.push(keyed("pular", b));
+        }
+        if let Some(n) = &t.nota {
+            camadas.push(keyed("nota", Self::nota(n, t.pequena)));
         }
         if let Some(p) = self.painel_do_erro(t, &e) {
             camadas.push(keyed("erro-legenda", p));
@@ -1046,6 +1072,9 @@ impl Janela {
         }
         if let Some(b) = self.botao_de_gravar(t, e) {
             direita.push(keyed("gravar", b));
+        }
+        if let Some(m) = self.menu_da_abertura(t, e) {
+            direita.push(keyed("abertura", m));
         }
         direita.push(keyed("timer", self.menu_do_timer(t.episodio().is_some(), e)));
         if !matches!(t.item, Item::Arquivo { .. }) {

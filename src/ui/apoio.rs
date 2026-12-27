@@ -5,7 +5,7 @@ use super::tema::*;
 use super::tocador::{Controle, Item, Tocador, segundos};
 use super::{Acao, Enviar, Janela, Message, ao, duracao};
 use crate::sistema::{self, Arquivo};
-use nucleo::dados::{resumo, tocaveis};
+use nucleo::dados::{Abertura, resumo, tocaveis};
 use nucleo::formato::Fonte;
 use nucleo::legendas;
 use nucleo::player::{Fala, Fase, SEGUNDO, Tempo};
@@ -22,6 +22,9 @@ const CASTIGO: Duration = Duration::from_secs(600);
 const A_VISTA: Duration = Duration::from_secs(12);
 /// Atraso, em segundos, a partir do qual o canal deixa de ser "ao vivo".
 const ATRASADO: f64 = 15.0;
+/// Aberturas fora destes limites, em segundos, são engano.
+const ABERTURA: (f64, f64) = (5.0, 600.0);
+const NOTA: Duration = Duration::from_secs(5);
 pub const MEIO_SEGUNDO: Tempo = SEGUNDO / 2;
 pub const TIMERS: [u64; 3] = [30, 60, 90];
 
@@ -29,6 +32,22 @@ pub const TIMERS: [u64; 3] = [30, 60, 90];
 pub enum Dormir {
     Em(Instant),
     FimDoEpisodio,
+}
+
+/// Põe a abertura marcada pelo usuário no lugar da que veio da internet. A marca de outro episódio só
+/// vale se não há nenhuma para este, ou se ela já corrigia a internet lá.
+fn com_a_marca(base: &[Trecho], marca: Option<&Abertura>, episodio: u16) -> Vec<Trecho> {
+    let tem = base.iter().any(|t| t.parte == Parte::Abertura);
+    let mut v = base.to_vec();
+    if let Some(a) = marca.filter(|a| a.episodio == episodio || a.corrige || !tem) {
+        v.retain(|t| t.parte != Parte::Abertura);
+        v.push(Trecho {
+            parte: Parte::Abertura,
+            inicio: a.inicio,
+            fim: Some(a.fim),
+        });
+    }
+    v
 }
 
 /// O que gravar do canal aberto.
@@ -152,8 +171,165 @@ impl Janela {
         }
     }
 
+    /// O episódio aberto: a série, a temporada e o número.
+    fn episodio_aberto(&self) -> Option<(String, (u16, u16))> {
+        match &self.player.as_ref()?.item {
+            Item::Titulo { capa, episodio, .. } => Some((capa.nome.clone(), (*episodio)?)),
+            _ => None,
+        }
+    }
+
+    /// Junta o que veio da internet com a marca do usuário.
+    fn montar_trechos(&mut self, context: &ComponentContext<Self>) {
+        let Some((serie, onde)) = self.episodio_aberto() else {
+            return;
+        };
+        let Some(t) = &mut self.player else { return };
+        t.trechos = com_a_marca(&t.da_base, self.dados.abertura(&serie, onde), onde.1);
+        (t.trecho, t.desde_trecho, t.pulados) = (None, None, Vec::new());
+        self.acertar_trecho(context);
+    }
+
+    /// Na primeira vez guarda o começo; na segunda, com o fim, vale para a temporada.
+    pub(super) fn marcar_abertura(&mut self, context: &ComponentContext<Self>) {
+        let Some((serie, (temporada, episodio))) = self.episodio_aberto() else {
+            return;
+        };
+        let Some(t) = &mut self.player else { return };
+        let agora = segundos(t.player.estado().posicao);
+        let Some(inicio) = t.marcando.take() else {
+            t.marcando = Some(agora);
+            return self.notar(
+                format!(
+                    "Começo marcado em {}. Marque de novo quando a abertura terminar.",
+                    duracao(agora as i64)
+                ),
+                context,
+            );
+        };
+        let dura = agora - inicio;
+        if !(ABERTURA.0..=ABERTURA.1).contains(&dura) {
+            let recado = if dura < ABERTURA.0 {
+                "O fim precisa vir pelo menos 5 segundos depois do começo. Marque de novo."
+            } else {
+                "Passaram mais de 10 minutos desde o começo. Marque de novo."
+            };
+            return self.notar(recado.into(), context);
+        }
+        let tinha = t.da_base.iter().any(|x| x.parte == Parte::Abertura);
+        self.mudar_dados(|d| {
+            d.marcar_abertura(Abertura {
+                serie,
+                temporada,
+                episodio,
+                inicio,
+                fim: agora,
+                corrige: tinha,
+            });
+        });
+        self.montar_trechos(context);
+        self.notar(
+            format!(
+                "Abertura marcada, de {} a {}. Vale para toda a temporada {temporada}.",
+                duracao(inicio as i64),
+                duracao(agora as i64)
+            ),
+            context,
+        );
+    }
+
+    pub(super) fn apagar_abertura(&mut self, context: &ComponentContext<Self>) {
+        let Some((serie, onde)) = self.episodio_aberto() else {
+            return;
+        };
+        let Some(a) = self.dados.abertura(&serie, onde).map(|a| (a.temporada, a.episodio)) else {
+            return;
+        };
+        self.mudar_dados(|d| d.apagar_abertura(&serie, a));
+        self.montar_trechos(context);
+        self.notar("Marca da abertura apagada.".into(), context);
+    }
+
+    pub(super) fn menu_da_abertura(&self, t: &Tocador, e: &Enviar) -> Option<View> {
+        let (serie, onde) = self.episodio_aberto()?;
+        t.estado.duracao?;
+        let mut nomes = Vec::new();
+        let mut acoes = vec![Controle::MarcarAbertura];
+        if let Some(i) = t.marcando {
+            nomes.push("A abertura termina aqui (A)".to_string());
+            nomes.push(format!("Cancelar o começo em {}", duracao(i as i64)));
+            acoes.push(Controle::CancelarMarca);
+        } else {
+            nomes.push("A abertura começa aqui (A)".to_string());
+        }
+        if let Some(a) = self.dados.abertura(&serie, onde) {
+            nomes.push(format!(
+                "Apagar a marca de {} a {}, do episódio {}",
+                duracao(a.inicio as i64),
+                duracao(a.fim as i64),
+                a.episodio
+            ));
+            acoes.push(Controle::ApagarMarca);
+        }
+        let itens = nomes.iter().enumerate();
+        let itens = itens.map(|(i, n)| MenuItem::item(i, n.as_str())).collect();
+        Some(super::tocador::botao_de_menu(
+            glifo::BANDEIRA,
+            "Marcar a abertura",
+            itens,
+            e,
+            acoes,
+        ))
+    }
+
+    /// Recado curto sobre o vídeo, que some sozinho.
+    pub(super) fn notar(&mut self, recado: String, context: &ComponentContext<Self>) {
+        if let Some(t) = &mut self.player {
+            t.nota = Some(recado);
+            t.some_nota = Some(context.set_timeout(NOTA, Message::Nota));
+        }
+    }
+
+    pub(super) fn nota(recado: &str, pequena: bool) -> Border {
+        Border::new()
+            .background(Color::argb(0xf2, 0x1c, 0x1c, 0x1c))
+            .corner_radius(CANTO)
+            .margin(Thickness::new(16.0, if pequena { 48.0 } else { 88.0 }, 16.0, 0.0))
+            .padding(Thickness::xy(16.0, 10.0))
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Top)
+            .is_hit_test_visible(false)
+            .content(
+                texto(recado, CORPO)
+                    .foreground(BRANCO)
+                    .text_wrapping(TextWrapping::Wrap),
+            )
+    }
+
+    /// Todos os episódios do programa de agora; o que está passando já entra.
+    pub(super) fn seguir_aberto(&mut self, sim: bool, context: &ComponentContext<Self>) {
+        let Some(Item::Canal(c)) = self.player.as_ref().map(|t| &t.item) else {
+            return;
+        };
+        let canal = c.nome.clone();
+        let Some(p) = self.guia.agora(&canal, sistema::agora()).0.cloned() else {
+            return;
+        };
+        if sim && self.gravando(&canal).is_none() {
+            self.gravar_aberto(Quanto::DesdeOComeco, context);
+        }
+        self.seguir(&canal, &p.2, sim, context);
+        // A confirmação fica nas páginas; sobre o vídeo, vai a mesma.
+        if let Some(r) = self.avisos.first().map(|a| a.1.clone()) {
+            self.notar(r, context);
+        }
+    }
+
     /// Busca onde ficam a abertura e os créditos do episódio que está tocando.
     pub(super) fn buscar_trechos(&mut self, context: &ComponentContext<Self>) {
+        if self.player.as_ref().is_some_and(|t| t.trechos.is_empty()) {
+            self.montar_trechos(context);
+        }
         let (Some(t), Some(d)) = (&mut self.player, &self.detalhe) else {
             return;
         };
@@ -165,7 +341,7 @@ impl Janela {
         };
         let codigo = self.fichas.codigo(capa.tipo, &capa.nome).or(d.info.codigo);
         let codigos = (codigo, d.info.imdb.clone());
-        if codigos == (None, None) || !t.trechos.is_empty() || t.codigos.as_ref() == Some(&codigos) {
+        if codigos == (None, None) || !t.da_base.is_empty() || t.codigos.as_ref() == Some(&codigos) {
             return;
         }
         t.codigos = Some(codigos.clone());
@@ -179,8 +355,8 @@ impl Janela {
         if let Some(t) = self.player.as_mut().filter(|t| t.vez == vez)
             && !v.is_empty()
         {
-            t.trechos = v;
-            self.acertar_trecho(context);
+            t.da_base = v;
+            self.montar_trechos(context);
         }
     }
 
@@ -348,6 +524,9 @@ impl Janela {
             _ => None,
         };
         let ate = programa.as_ref().filter(|_| q != Quanto::AteParar).map(|p| p.1);
+        if let Some(p) = programa.as_ref().filter(|_| q != Quanto::AteParar) {
+            self.anotar_na_serie(&c.nome, p.0, &[]);
+        }
         let nome = programa.map(|p| p.2).unwrap_or_default();
         self.gravar(&c, nome, ate, desde, e.fonte, context);
     }
@@ -382,6 +561,13 @@ impl Janela {
                     acoes.push(Controle::Gravar(Quanto::DesdeOComeco));
                 }
             }
+            let segue = self.dados.segue(&c.nome, &p.2);
+            nomes.push(if segue {
+                format!("Parar de gravar a série {}", p.2)
+            } else {
+                format!("Gravar todos os episódios de {}", p.2)
+            });
+            acoes.push(Controle::Seguir(!segue));
         }
         let itens = nomes
             .iter()
@@ -422,13 +608,18 @@ impl Janela {
         if t.contagem.is_some() {
             return None;
         }
-        let nome = match t.trecho_a_vista()? {
-            Parte::Resumo => "Pular resumo",
-            Parte::Abertura => "Pular abertura",
-            Parte::Creditos => {
-                self.vizinho(1)?;
-                "Próximo episódio"
-            }
+        let (nome, g, c) = if t.marcando.is_some() {
+            ("A abertura terminou", glifo::BANDEIRA, Controle::MarcarAbertura)
+        } else {
+            let nome = match t.trecho_a_vista()? {
+                Parte::Resumo => "Pular resumo",
+                Parte::Abertura => "Pular abertura",
+                Parte::Creditos => {
+                    self.vizinho(1)?;
+                    "Próximo episódio"
+                }
+            };
+            (nome, glifo::PULAR, Controle::PularTrecho)
         };
         let base = match (t.pequena, t.visiveis) {
             (true, _) => 56.0,
@@ -444,8 +635,8 @@ impl Janela {
                 .vertical_alignment(VerticalAlignment::Bottom)
                 .background(Color::argb(0xe6, 0x2b, 0x2b, 0x2b))
                 .automation_name(nome)
-                .on_click(ao(e, Acao::Player(Controle::PularTrecho)))
-                .content(rotulado(glifo::PULAR, nome)),
+                .on_click(ao(e, Acao::Player(c)))
+                .content(rotulado(g, nome)),
         )
     }
 
@@ -655,6 +846,38 @@ const ESCALA: f64 = 10_000.0;
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn marca_do_usuario_e_da_internet() {
+        let base = [
+            Trecho {
+                parte: Parte::Abertura,
+                inicio: 10.0,
+                fim: Some(50.0),
+            },
+            Trecho {
+                parte: Parte::Creditos,
+                inicio: 900.0,
+                fim: None,
+            },
+        ];
+        let marca = |corrige| Abertura {
+            serie: "S".into(),
+            temporada: 1,
+            episodio: 1,
+            inicio: 60.0,
+            fim: 100.0,
+            corrige,
+        };
+        let inicio = |v: Vec<Trecho>| v.iter().find(|t| t.parte == Parte::Abertura).map(|t| t.inicio);
+        // No próprio episódio, vale a do usuário; nos outros, a da internet, se há.
+        assert_eq!(inicio(com_a_marca(&base, Some(&marca(false)), 1)), Some(60.0));
+        assert_eq!(inicio(com_a_marca(&base, Some(&marca(false)), 2)), Some(10.0));
+        assert_eq!(inicio(com_a_marca(&base, Some(&marca(true)), 2)), Some(60.0));
+        assert_eq!(inicio(com_a_marca(&base[1..], Some(&marca(false)), 2)), Some(60.0));
+        assert_eq!(com_a_marca(&base, Some(&marca(true)), 2).len(), 2);
+        assert_eq!(com_a_marca(&base, None, 1), base);
+    }
 
     #[test]
     fn trecho_e_proxima_fronteira() {

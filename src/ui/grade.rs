@@ -198,8 +198,12 @@ impl Janela {
                                     inicio: p.0,
                                     fim: p.1,
                                     gravar: false,
+                                    serie: Vec::new(),
                                 };
-                                botao.menu(menu_de_acoes(opcoes(&m, marcado), &envio)).tooltip(dica)
+                                let segue = Some(dados.segue(&canal.nome, &p.2));
+                                botao
+                                    .menu(menu_de_acoes(opcoes(&m, marcado, segue), &envio))
+                                    .tooltip(dica)
                             } else {
                                 botao
                                     .on_click(ao(&envio, Acao::Assistir(canal.nome.clone())))

@@ -193,7 +193,7 @@ mod testes {
 
     #[test]
     fn recusa_arquivo_diferente_do_publicado() {
-        let destino = env::temp_dir().join(format!("sharktv-teste-{}", std::process::id()));
+        let destino = env::temp_dir().join(format!("sharktv-atualizacao-{}", std::process::id()));
         let i = Instalador {
             tamanho: 3,
             soma: SOMA.into(),

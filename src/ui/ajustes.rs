@@ -5,7 +5,7 @@ use super::tema::*;
 use super::tocador::{CORES, TAMANHOS};
 use super::{Acao, Enviar, Janela, Message, Novidade, ao};
 use nucleo::atualizacao::Nova;
-use nucleo::dados::{Legenda, Lista};
+use nucleo::dados::{AoFechar, Legenda, Lista};
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows_reactor::*;
@@ -25,6 +25,12 @@ const ALTURAS: [(u32, &str); 4] = [
     (720, "720p"),
     (1080, "1080p"),
     (4320, "A maior disponível"),
+];
+
+const FECHAR: [(AoFechar, &str); 3] = [
+    (AoFechar::Ficar, "Ficar perto do relógio"),
+    (AoFechar::SeMarcado, "Ficar só com algo marcado"),
+    (AoFechar::Sair, "Encerrar"),
 ];
 
 /// Minutos guardados do canal ao vivo.
@@ -471,14 +477,32 @@ impl Janela {
             "aberturas",
             opcao(
                 "Pular aberturas sozinho",
-                "Desligado, aparece um botão durante a abertura. Funciona nos episódios que alguém já marcou no TheIntroDB ou no IntroDB.",
+                "Desligado, aparece um botão durante a abertura. Funciona nos episódios que alguém já marcou no TheIntroDB ou no IntroDB e nas séries que você marcar, com a tecla A durante o episódio.",
                 ToggleSwitch::new()
+                    .min_width(0.0)
                     .is_on(self.dados.pular_aberturas)
                     .automation_name("Pular aberturas sozinho")
                     .on_content("")
                     .off_content("")
                     .on_toggled(e.callback(|s: bool| Message::Acao(Acao::PularAberturas(s))))
                     .into(),
+            ),
+        ));
+        let atual = FECHAR.iter().position(|f| f.0 == self.dados.ao_fechar).unwrap_or(0);
+        v.push(keyed(
+            "fechar",
+            opcao(
+                "Ao fechar a janela",
+                "Perto do relógio, o SharkTV continua avisando e gravando o que você marcou. Para encerrar, clique no ícone com o botão direito.",
+                combo(
+                    "Ao fechar a janela",
+                    (224.0, 32.0),
+                    FECHAR.map(|f| f.1.to_string()).to_vec(),
+                    atual,
+                    10,
+                    e,
+                    |i| Acao::AoFechar(FECHAR[i].0),
+                ),
             ),
         ));
         v.push(keyed("informacoes", grupo("Notas e sinopses")));
@@ -551,6 +575,7 @@ impl Janela {
                 "Mostrar conteúdo adulto",
                 "Desligado, canais e títulos adultos das listas ficam escondidos.",
                 ToggleSwitch::new()
+                    .min_width(0.0)
                     .is_on(self.dados.mostrar_adulto)
                     .automation_name("Mostrar conteúdo adulto")
                     .on_content("")
@@ -590,6 +615,7 @@ impl Janela {
                 "Procurar versões novas sozinho",
                 "Consulta o GitHub ao abrir e uma vez por dia. Nada é instalado sem você pedir.",
                 ToggleSwitch::new()
+                    .min_width(0.0)
                     .is_on(self.dados.procurar_versao)
                     .automation_name("Procurar versões novas sozinho")
                     .on_content("")

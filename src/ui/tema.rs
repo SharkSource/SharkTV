@@ -102,6 +102,7 @@ pub mod glifo {
     pub const JANELINHA: &str = "\u{EE49}";
     pub const VOLTA_GRANDE: &str = "\u{E8A7}";
     pub const PULAR: &str = "\u{E893}";
+    pub const BANDEIRA: &str = "\u{E7C1}";
     pub const ULTIMO: &str = "\u{E81C}";
 }
 
