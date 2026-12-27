@@ -1,6 +1,6 @@
 //! O player na janela: vídeo com controles por cima e barra das rádios.
 
-use super::apoio::{Dormir, MEIO_SEGUNDO, Procura, Quanto};
+use super::apoio::{Dormir, MEIO_SEGUNDO, Quanto};
 use super::cartoes::{Capa, logo};
 use super::tema::*;
 use super::{Acao, Enviar, Janela, Message, ao, duracao};
@@ -87,10 +87,8 @@ pub enum Controle {
     DormirNoFim,
     Gravar(Quanto),
     PularTrecho,
-    ProcurarLegenda,
-    BaixarLegenda(usize),
     AbrirLegenda,
-    FecharProcura,
+    FecharErro,
     /// Soma ao atraso da legenda; zero volta ao normal.
     AtrasarLegenda(Tempo),
 }
@@ -136,7 +134,7 @@ pub struct Tocador {
     /// A fonte da última conferência.
     pub em_uso: usize,
     pub provada: Option<ComponentTimer>,
-    pub procura: Option<Procura>,
+    pub erro_legenda: Option<String>,
 }
 
 pub fn tecla(k: VirtualKey) -> Option<Controle> {
@@ -281,7 +279,7 @@ impl Janela {
                 passo: None,
                 em_uso: 0,
                 provada: None,
-                procura: None,
+                erro_legenda: None,
             });
             // Trocar de rádio para vídeo não desliga o timer.
             self.programar_sono(sono, context);
@@ -297,7 +295,7 @@ impl Janela {
             (t.trechos, t.pulados) = (Vec::new(), Vec::new());
             (t.codigos, t.trecho, t.desde_trecho) = (None, None, None);
             (t.fronteira, t.passo, t.provada) = (None, None, None);
-            (t.contagem, t.procura) = (None, None);
+            (t.contagem, t.erro_legenda) = (None, None);
             t.player.volume(if t.mudo { 0.0 } else { volume });
             t.player.com_legenda(self.dados.legenda.ligada);
         }
@@ -475,7 +473,10 @@ impl Janela {
     pub(super) fn esconder_controles(&mut self) {
         if let Some(t) = &mut self.player {
             // Pausado, com erro ou com a lista aberta, os controles ficam.
-            if t.lista || t.procura.is_some() || matches!(t.estado.fase, Fase::Pausado | Fase::Erro | Fase::Abrindo) {
+            if t.lista
+                || t.erro_legenda.is_some()
+                || matches!(t.estado.fase, Fase::Pausado | Fase::Erro | Fase::Abrindo)
+            {
                 return;
             }
             t.visiveis = false;
@@ -564,12 +565,12 @@ impl Janela {
                 sistema::tela_cheia(self.janela, false);
             }
             Controle::Sair if t.pequena => self.trocar_janelinha(),
-            Controle::Sair if t.procura.is_some() => t.procura = None,
+            Controle::Sair if t.erro_legenda.is_some() => t.erro_legenda = None,
             Controle::Sair if t.lista => t.lista = false,
             Controle::Sair | Controle::Fechar => return self.fechar_player(),
             Controle::Lista => {
                 t.lista = !t.lista;
-                t.procura = None;
+                t.erro_legenda = None;
             }
             Controle::Mudo => {
                 t.mudo = !t.mudo;
@@ -651,10 +652,8 @@ impl Janela {
             Controle::DormirNoFim => self.programar_sono(Some(Dormir::FimDoEpisodio), context),
             Controle::Gravar(q) => self.gravar_aberto(q, context),
             Controle::PularTrecho => self.pular_trecho(context),
-            Controle::ProcurarLegenda => self.procurar_legenda(context),
-            Controle::BaixarLegenda(i) => self.baixar_legenda(i, context),
             Controle::AbrirLegenda => self.abrir_legenda(context),
-            Controle::FecharProcura => t.procura = None,
+            Controle::FecharErro => t.erro_legenda = None,
             Controle::AtrasarLegenda(n) => {
                 if t.estado.legenda.is_none() {
                     return;
@@ -718,8 +717,8 @@ impl Janela {
         if let Some(b) = self.botao_de_pular(t, &e) {
             camadas.push(keyed("pular", b));
         }
-        if let Some(p) = self.painel_de_legendas(t, &e) {
-            camadas.push(keyed("procura", p));
+        if let Some(p) = self.painel_do_erro(t, &e) {
+            camadas.push(keyed("erro-legenda", p));
         }
         if t.lista {
             camadas.push(keyed("lista", self.lista_de_canais(t, &e)));
@@ -778,10 +777,6 @@ impl Janela {
             acoes.push(Controle::Legenda(Some(l.id)));
         }
         itens.push(MenuItem::separator("linha"));
-        if matches!(t.item, Item::Titulo { .. }) {
-            itens.push(MenuItem::item(acoes.len(), marcada("Procurar na internet…", false)));
-            acoes.push(Controle::ProcurarLegenda);
-        }
         itens.push(MenuItem::item(acoes.len(), marcada("Abrir arquivo…", false)));
         acoes.push(Controle::AbrirLegenda);
         if t.estado.legenda.is_some() {

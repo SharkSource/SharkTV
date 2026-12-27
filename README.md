@@ -50,7 +50,7 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
   lembrada, e as que falham são puladas.
 - **Séries**: botão para pular a abertura (ou pulo automático, em *Ajustes*) e contagem para o próximo episódio.
 - **Janelinha** por cima das outras janelas e **timer para dormir**.
-- **Legendas de fora**: arquivo `.srt`, `.vtt` ou `.zip` do computador, ou busca na internet, com ajuste de sincronia.
+- **Legendas de fora**: arquivo `.srt`, `.vtt` ou `.zip` do computador, com ajuste de sincronia.
 - **Som Dolby** (AC-3 e E-AC-3) em estéreo ou 5.1, sem depender de codec instalado no Windows.
 - **Atualização**: avisa quando há versão nova e instala com um clique. No zip, abre a página de download.
 - **Cópia dos dados** em arquivo, para levar a outro computador.
@@ -81,24 +81,22 @@ Na página de cada título aparecem os outros da mesma coleção, o elenco e os 
 existe nas suas listas. Clicar em alguém do elenco mostra os outros títulos com essa pessoa. Sem a chave,
 os parecidos são escolhidos pelos gêneros e pela nota.
 
-## Aberturas e legendas
+## Aberturas
 
 Os pontos de abertura vêm do [TheIntroDB](https://theintrodb.org) e do [IntroDB](https://introdb.app), bases
 abertas preenchidas por quem assiste. Só aparecem nos episódios que alguém já marcou, e podem ficar fora do
 lugar se o seu vídeo tiver outro corte.
 
-A busca de legendas usa o [SubDL](https://subdl.com) e precisa de uma chave sua, gratuita, colada em *Ajustes*.
-
 ## Privacidade
 
-Listas, favoritos, histórico e as chaves do TMDB e do SubDL ficam só no seu computador, em `%APPDATA%\SharkTV`,
+Listas, favoritos, histórico e a chave do TMDB ficam só no seu computador, em `%APPDATA%\SharkTV`,
 cifrados para o seu usuário do Windows. Capas e logos também ficam lá, sem cifra e com até 200 MB,
 para abrir mais rápido. Para voltar o canal ao vivo, o que já passou fica em um arquivo temporário, apagado
 quando o canal fecha; isso pode ser desligado em *Ajustes*. As gravações são arquivos comuns, sem cifra.
 
 O app fala apenas com os servidores das suas listas e, para
 notas, sinopses, elenco e placares, com IMDb, Wikidata, TMDB e ESPN. Ao tocar um episódio, consulta o
-TheIntroDB e o IntroDB pelo número da série, e o SubDL só quando você procura uma legenda. Para saber se há versão nova, consulta o
+TheIntroDB e o IntroDB pelo número da série. Para saber se há versão nova, consulta o
 GitHub ao abrir e uma vez por dia, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
 pode conter o usuário e a senha das suas listas.
 
@@ -118,7 +116,7 @@ Uma tag `vX.Y.Z` igual à versão do `Cargo.toml` gera e publica a versão.
 
 - Notas: informações cedidas pelo [IMDb](https://www.imdb.com), usadas com permissão.
 - Sinopses, elenco e coleções: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.
-- Aberturas: [TheIntroDB](https://theintrodb.org) e [IntroDB](https://introdb.app). Legendas: [SubDL](https://subdl.com).
+- Aberturas: [TheIntroDB](https://theintrodb.org) e [IntroDB](https://introdb.app).
 - Placares: ESPN.
 - Som Dolby: [oxideav-ac3](https://crates.io/crates/oxideav-ac3), sob a licença MIT, com duas
   [correções](vendor/oxideav-ac3/MUDANCAS.md). Dolby é marca da Dolby Laboratories, sem vínculo com o SharkTV.

@@ -7,10 +7,9 @@ use super::{Acao, Enviar, Janela, Message, ao, duracao};
 use crate::sistema::{self, Arquivo};
 use nucleo::dados::{resumo, tocaveis};
 use nucleo::formato::Fonte;
-use nucleo::legendas::{self, Achada};
+use nucleo::legendas;
 use nucleo::player::{Fala, Fase, SEGUNDO, Tempo};
 use nucleo::trechos::{self, Parte, Trecho};
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows_reactor::*;
 
@@ -40,12 +39,6 @@ pub enum Quanto {
     Programa,
     /// Também a parte já guardada para rever.
     DesdeOComeco,
-}
-
-pub enum Procura {
-    Buscando,
-    Achadas(Vec<Achada>),
-    Falhou(String),
 }
 
 /// Por que nome a fonte que funcionou é lembrada.
@@ -339,7 +332,7 @@ impl Janela {
         }
         t.pequena = !t.pequena;
         t.lista = false;
-        t.procura = None;
+        t.erro_legenda = None;
         sistema::janelinha(self.janela, t.pequena);
     }
 
@@ -398,58 +391,6 @@ impl Janela {
         Some(super::tocador::botao_de_menu(glifo::GRAVAR, "Gravar", itens, e, acoes))
     }
 
-    pub(super) fn procurar_legenda(&mut self, context: &ComponentContext<Self>) {
-        let Some(t) = &mut self.player else { return };
-        let Item::Titulo { capa, episodio, .. } = &t.item else {
-            return;
-        };
-        t.lista = false;
-        let chave = self.dados.chave_subdl.clone();
-        if chave.is_empty() {
-            t.procura = Some(Procura::Falhou(
-                "Para buscar legendas, guarde a sua chave gratuita do SubDL em Ajustes. Um arquivo .srt do computador abre sem chave.".into(),
-            ));
-            return;
-        }
-        let pedido = legendas::Pedido {
-            tmdb: self
-                .fichas
-                .codigo(capa.tipo, &capa.nome)
-                .or_else(|| self.detalhe.as_ref().filter(|d| d.capa.nome == capa.nome)?.info.codigo),
-            nome: capa.nome.clone(),
-            episodio: *episodio,
-        };
-        t.procura = Some(Procura::Buscando);
-        let vez = t.vez;
-        context.spawn_background(move |_| {
-            Message::Achadas(vez, legendas::buscar(&pedido, &chave).map_err(|e| e.to_string()))
-        });
-    }
-
-    pub(super) fn legendas_chegaram(&mut self, vez: u32, r: Result<Vec<Achada>, String>) {
-        if let Some(t) = self.player.as_mut().filter(|t| t.vez == vez && t.procura.is_some()) {
-            t.procura = Some(match r {
-                Ok(v) if v.is_empty() => Procura::Falhou("Nenhuma legenda em português ou inglês.".into()),
-                Ok(v) => Procura::Achadas(v),
-                Err(e) => Procura::Falhou(format!("Não deu certo: {e}.")),
-            });
-        }
-    }
-
-    pub(super) fn baixar_legenda(&mut self, i: usize, context: &ComponentContext<Self>) {
-        let chave = self.dados.chave_subdl.clone();
-        let Some(t) = &mut self.player else { return };
-        let episodio = t.episodio();
-        let Some(Procura::Achadas(v)) = &t.procura else { return };
-        let Some(a) = v.get(i).cloned() else { return };
-        t.procura = Some(Procura::Buscando);
-        let vez = t.vez;
-        context.spawn_background(move |_| {
-            let r = legendas::baixar(&a, episodio, &chave).map_err(|e| e.to_string());
-            Message::Falas(vez, format!("{}, da internet", a.lingua), r)
-        });
-    }
-
     pub(super) fn abrir_legenda(&mut self, context: &ComponentContext<Self>) {
         let Some(t) = &self.player else { return };
         let (h, vez, episodio) = (self.janela, t.vez, t.episodio());
@@ -465,13 +406,13 @@ impl Janela {
 
     pub(super) fn falas_chegaram(&mut self, vez: u32, nome: String, r: Result<Vec<Fala>, String>) {
         if let Some(t) = self.player.as_mut().filter(|t| t.vez == vez) {
-            t.procura = match r {
+            t.erro_legenda = match r {
                 Ok(v) => {
                     t.player.legenda_externa(nome, v);
                     t.estado = t.player.estado();
                     None
                 }
-                Err(e) => Some(Procura::Falhou(format!("Não foi possível abrir a legenda: {e}."))),
+                Err(e) => Some(format!("Não foi possível abrir a legenda: {e}.")),
             };
         }
     }
@@ -607,58 +548,17 @@ impl Janela {
     }
 
     /// Resultado da busca de legendas, ao lado do vídeo.
-    pub(super) fn painel_de_legendas(&self, t: &Tocador, e: &Enviar) -> Option<Border> {
-        let p = t.procura.as_ref()?;
-        let corpo: View = match p {
-            Procura::Buscando => ProgressRing::new()
-                .is_active(true)
-                .width(32.0)
-                .height(32.0)
-                .margin(24.0)
-                .automation_name("Buscando legendas")
-                .into(),
-            Procura::Falhou(m) => StackPanel::new()
-                .spacing(16.0)
-                .margin(Thickness::xy(16.0, 8.0))
-                .children((
-                    texto(m, CORPO).foreground(BRANCO).text_wrapping(TextWrapping::Wrap),
-                    Button::new()
-                        .on_click(ao(e, Acao::Player(Controle::AbrirLegenda)))
-                        .content("Abrir arquivo de legenda…"),
-                ))
-                .into(),
-            Procura::Achadas(v) => {
-                let (v, e): (Rc<Vec<Achada>>, Enviar) = (Rc::new(v.clone()), e.clone());
-                let linhas = v.iter().enumerate().map(|(i, a)| {
-                    keyed(
-                        i.to_string(),
-                        Button::new()
-                            .style(ButtonStyle::Subtle)
-                            .padding(Thickness::xy(12.0, 8.0))
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .horizontal_content_alignment(HorizontalAlignment::Left)
-                            .automation_name(format!("{}, {}", a.lingua, a.nome))
-                            .on_click(ao(&e, Acao::Player(Controle::BaixarLegenda(i))))
-                            .content(
-                                StackPanel::new().spacing(2.0).children((
-                                    linha(a.lingua, CORPO).foreground(BRANCO),
-                                    texto(&a.nome, LEGENDA)
-                                        .foreground(Color::rgb(0xc8, 0xc8, 0xc8))
-                                        .text_wrapping(TextWrapping::Wrap),
-                                )),
-                            ),
-                    )
-                });
-                ScrollView::new()
-                    .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Hidden)
-                    .content(
-                        StackPanel::new()
-                            .margin(Thickness::new(4.0, 0.0, 12.0, 0.0))
-                            .keyed_children(linhas.collect::<Vec<_>>()),
-                    )
-                    .into()
-            }
-        };
+    pub(super) fn painel_do_erro(&self, t: &Tocador, e: &Enviar) -> Option<Border> {
+        let m = t.erro_legenda.as_ref()?;
+        let corpo = StackPanel::new()
+            .spacing(16.0)
+            .margin(Thickness::xy(16.0, 8.0))
+            .children((
+                texto(m, CORPO).foreground(BRANCO).text_wrapping(TextWrapping::Wrap),
+                Button::new()
+                    .on_click(ao(e, Acao::Player(Controle::AbrirLegenda)))
+                    .content("Abrir outro arquivo…"),
+            ));
         Some(
             Border::new()
                 .background(Color::argb(0xf2, 0x1c, 0x1c, 0x1c))
@@ -667,23 +567,19 @@ impl Janela {
                 .margin(Thickness::new(0.0, 84.0, 16.0, 124.0))
                 .padding(Thickness::new(0.0, 12.0, 0.0, 12.0))
                 .horizontal_alignment(HorizontalAlignment::Right)
-                .vertical_alignment(if matches!(p, Procura::Achadas(_)) {
-                    VerticalAlignment::Stretch
-                } else {
-                    VerticalAlignment::Bottom
-                })
+                .vertical_alignment(VerticalAlignment::Bottom)
                 .content(
                     Grid::new().rows([GridLength::Auto, GridLength::STAR]).children((
                         Grid::new().margin(Thickness::new(16.0, 0.0, 8.0, 8.0)).children((
-                            texto("Legendas da internet", CORPO)
+                            texto("Legenda", CORPO)
                                 .font_weight(FontWeight::SEMI_BOLD)
                                 .foreground(BRANCO),
                             Grid::new()
                                 .horizontal_alignment(HorizontalAlignment::Right)
                                 .children((botao_icone(
                                     glifo::FECHAR,
-                                    "Fechar a busca",
-                                    ao(e, Acao::Player(Controle::FecharProcura)),
+                                    "Fechar",
+                                    ao(e, Acao::Player(Controle::FecharErro)),
                                 ),)),
                         )),
                         Grid::new().grid_row(1).children((corpo,)),

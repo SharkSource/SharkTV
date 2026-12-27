@@ -481,7 +481,7 @@ impl Janela {
                     .into(),
             ),
         ));
-        v.push(keyed("informacoes", grupo("Notas, sinopses e legendas")));
+        v.push(keyed("informacoes", grupo("Notas e sinopses")));
         let chave =
             |nome: &str, ajuda: &str, dica: &str, texto_atual: &str, guardada: &str, acoes: [Acao; 2], mudou| {
                 cartao().padding(Thickness::xy(16.0, 12.0)).content(
@@ -513,7 +513,6 @@ impl Janela {
                 )
             };
         let mudou_tmdb: fn(Rc<str>) -> Message = |t| Message::Acao(Acao::ChaveTmdb(t.to_string()));
-        let mudou_subdl: fn(Rc<str>) -> Message = |t| Message::Acao(Acao::ChaveSubdl(t.to_string()));
         v.push(keyed(
             "tmdb",
             chave(
@@ -527,21 +526,6 @@ impl Janela {
                     Acao::Pagina("https://www.themoviedb.org/settings/api".into()),
                 ],
                 mudou_tmdb,
-            ),
-        ));
-        v.push(keyed(
-            "subdl",
-            chave(
-                "Chave do SubDL, para buscar legendas",
-                "Com uma conta gratuita no SubDL, o menu de legendas do player busca as de filmes e episódios na internet. Ela fica cifrada neste computador.",
-                "Chave da API",
-                &self.chave_subdl,
-                &self.dados.chave_subdl,
-                [
-                    Acao::GuardarChaveSubdl,
-                    Acao::Pagina("https://subdl.com/panel/api".into()),
-                ],
-                mudou_subdl,
             ),
         ));
         v.push(keyed("copia", grupo("Cópia dos dados")));
@@ -617,7 +601,7 @@ impl Janela {
         v.push(keyed(
             "creditos",
             texto(
-                "Notas: informações cedidas pelo IMDb (https://www.imdb.com), usadas com permissão. Sinopses: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB. Aberturas: TheIntroDB e IntroDB. Legendas: SubDL. Placares: ESPN.",
+                "Notas: informações cedidas pelo IMDb (https://www.imdb.com), usadas com permissão. Sinopses: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB. Aberturas: TheIntroDB e IntroDB. Placares: ESPN.",
                 LEGENDA,
             )
             .foreground(c.fraco)

@@ -113,8 +113,6 @@ pub struct Dados {
     /// Minutos do canal ao vivo guardados em disco; 0 desliga.
     pub rever_canal: u16,
     pub pular_aberturas: bool,
-    /// Chave do SubDL do próprio usuário. Também fica fora da cópia em arquivo.
-    pub chave_subdl: String,
     /// Programas e jogos com aviso ou gravação marcada.
     pub marcados: Vec<Marcado>,
     /// Do título ou canal, a fonte que tocou bem por último. São só resumos dos nomes e endereços.
@@ -157,7 +155,6 @@ impl Default for Dados {
             canal_anterior: None,
             rever_canal: 30,
             pular_aberturas: false,
-            chave_subdl: String::new(),
             marcados: Vec::new(),
             fontes_boas: Vec::new(),
         }
@@ -305,7 +302,6 @@ impl Dados {
     pub fn exportar(&self) -> io::Result<String> {
         let dados = Self {
             chave_tmdb: String::new(),
-            chave_subdl: String::new(),
             fontes_boas: Vec::new(),
             ..self.clone()
         };
@@ -531,7 +527,6 @@ mod testes {
         };
         let mut a = Dados {
             chave_tmdb: "segredo".into(),
-            chave_subdl: "segredo".into(),
             listas: vec![Lista::Link {
                 nome: "x".into(),
                 url: "http://x/a.m3u".into(),

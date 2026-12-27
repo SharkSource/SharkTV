@@ -1,126 +1,11 @@
-//! Legendas da internet, pelo SubDL, com a chave gratuita do próprio usuário.
+//! Legendas de fora do vídeo, em um arquivo do computador.
 
-use crate::notas::codificar;
 use crate::player::{Fala, ler_falas};
-use crate::rede::{self, falha};
-use serde::Deserialize;
+use crate::rede::falha;
 use std::io::{self, Read};
 
 /// O maior arquivo aceito, já aberto.
 const MAXIMO: u64 = 8 * 1024 * 1024;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Achada {
-    /// Nome da versão do vídeo para a qual ela foi feita.
-    pub nome: String,
-    pub lingua: &'static str,
-    caminho: String,
-}
-
-/// De qual filme ou episódio.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pedido {
-    pub tmdb: Option<u32>,
-    pub nome: String,
-    pub episodio: Option<(u16, u16)>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Resposta {
-    subtitles: Vec<Item>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Item {
-    release_name: Option<String>,
-    name: Option<String>,
-    language: Option<String>,
-    lang: Option<String>,
-    url: Option<String>,
-    episode: Option<u16>,
-    episode_from: Option<u16>,
-    episode_end: Option<u16>,
-}
-
-/// Em português primeiro. Demora: fora da thread da janela.
-pub fn buscar(p: &Pedido, chave: &str) -> io::Result<Vec<Achada>> {
-    let mut url = format!(
-        "https://api.subdl.com/api/v1/subtitles?api_key={}&languages=BR_PT,PT,EN&subs_per_page=30&type={}",
-        codificar(chave.trim()),
-        if p.episodio.is_some() { "tv" } else { "movie" }
-    );
-    match p.tmdb {
-        Some(c) => url.push_str(&format!("&tmdb_id={c}")),
-        None => url.push_str(&format!("&film_name={}", codificar(&sem_sinais(&p.nome)))),
-    }
-    if let Some((t, e)) = p.episodio {
-        url.push_str(&format!("&season_number={t}&episode_number={e}"));
-    }
-    let t = rede::texto(&url).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound if e.to_string().ends_with("403") => {
-            falha("o SubDL não aceitou a chave guardada em Ajustes")
-        }
-        // O erro de rede não pode levar o endereço, que tem a chave.
-        _ => falha("o SubDL não respondeu"),
-    })?;
-    Ok(ler(&t, p.episodio))
-}
-
-/// O SubDL recusa a busca inteira se o nome tiver um destes sinais.
-fn sem_sinais(t: &str) -> String {
-    let limpo = t.replace(['\'', '"', '<', '>', '{', '}', '[', ']', ';', '\\', '/'], " ");
-    limpo.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn ler(t: &str, episodio: Option<(u16, u16)>) -> Vec<Achada> {
-    let r: Resposta = serde_json::from_str(t).unwrap_or_default();
-    let mut v: Vec<Achada> = r
-        .subtitles
-        .into_iter()
-        .filter(|i| match (episodio, i.episode, i.episode_from.zip(i.episode_end)) {
-            (Some((_, e)), _, Some((a, b))) if a > 0 && b >= a => (a..=b).contains(&e),
-            (Some((_, e)), Some(x), _) if x > 0 => x == e,
-            _ => true,
-        })
-        .filter_map(|i| {
-            let caminho = i.url.filter(|u| u.starts_with("/subtitle/") && !u.contains(".."))?;
-            let codigo = i.language.or(i.lang).unwrap_or_default().to_uppercase();
-            let lingua = match codigo.as_str() {
-                "BR_PT" | "PT_BR" | "PT-BR" | "BRAZILIAN PORTUGUESE" | "BRAZILLIAN PORTUGUESE" => "Português (Brasil)",
-                "PT" | "PORTUGUESE" => "Português (Portugal)",
-                _ => "Inglês",
-            };
-            Some(Achada {
-                nome: i
-                    .release_name
-                    .or(i.name)
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or("Sem nome".into()),
-                lingua,
-                caminho,
-            })
-        })
-        .collect();
-    v.sort_by_key(|a| {
-        ["Português (Brasil)", "Português (Portugal)", "Inglês"]
-            .iter()
-            .position(|l| *l == a.lingua)
-    });
-    v.dedup_by(|a, b| (a.lingua, &a.nome) == (b.lingua, &b.nome));
-    v
-}
-
-pub fn baixar(a: &Achada, episodio: Option<(u16, u16)>, chave: &str) -> io::Result<Vec<Fala>> {
-    let url = format!("https://dl.subdl.com{}?api_key={}", a.caminho, codificar(chave.trim()));
-    let mut b = Vec::new();
-    // Aqui também, o erro não pode levar o endereço.
-    rede::abrir(&crate::formato::Fonte::nova(url), None)
-        .and_then(|r| r.corpo.take(MAXIMO).read_to_end(&mut b))
-        .map_err(|_| falha("o SubDL não entregou o arquivo"))?;
-    abrir(&b, episodio)
-}
 
 /// Legenda guardada no computador.
 pub fn do_arquivo(caminho: &std::path::Path, episodio: Option<(u16, u16)>) -> io::Result<Vec<Fala>> {
@@ -310,22 +195,5 @@ mod testes {
         let v = abrir(b"1\n00:00:01,000 --> 00:00:02,000\nA\xE7\xE3o\n", None).unwrap();
         assert_eq!((v.len(), v[0].texto.as_str()), (1, "Ação"));
         assert!(eh_do_episodio("nome.1x07.720p.srt", 1, 7) && !eh_do_episodio("s02e07", 1, 7));
-    }
-
-    #[test]
-    fn nome_aceito_na_busca() {
-        assert_eq!(sem_sinais("D'Artagnan: [Parte 1]/2"), "D Artagnan: Parte 1 2");
-    }
-
-    #[test]
-    fn em_portugues_primeiro() {
-        let t = r#"{"status":true,"subtitles":[
-            {"release_name":"B","language":"EN","url":"/subtitle/1-2.zip"},
-            {"release_name":"A","language":"BR_PT","url":"/subtitle/3-4.zip","episode":2},
-            {"release_name":"C","language":"BR_PT","url":"/subtitle/5-6.zip","episode":3},
-            {"release_name":"D","language":"PT","url":"https://outro/x.zip"}]}"#;
-        let v = ler(t, Some((1, 2)));
-        assert_eq!(v.iter().map(|a| a.nome.as_str()).collect::<Vec<_>>(), ["A", "B"]);
-        assert_eq!(v[0].lingua, "Português (Brasil)");
     }
 }

@@ -25,7 +25,6 @@ use nucleo::formato::catalogo::{CATEGORIAS, Radio};
 use nucleo::formato::guia::Guia;
 use nucleo::formato::{Canal, normalizar};
 use nucleo::jogos::{self, Jogo};
-use nucleo::legendas::Achada;
 use nucleo::notas::{self, Info, Obra, Pessoa, Procurado, Sobre};
 use nucleo::player::{Fala, Gravacao};
 use nucleo::relacionados::{self, Alvo};
@@ -173,8 +172,6 @@ pub enum Acao {
     /// Minutos guardados do canal ao vivo.
     ReverCanal(u16),
     PularAberturas(bool),
-    ChaveSubdl(String),
-    GuardarChaveSubdl,
     /// Começo da grade em segundos desde 1970; 0 segue o relógio.
     HoraDoGuia(i64),
     AbaEventos(usize),
@@ -250,7 +247,6 @@ pub enum Message {
     Contagem,
     Provada(u32),
     Dormir,
-    Achadas(u32, std::result::Result<Vec<Achada>, String>),
     Falas(u32, String, std::result::Result<Vec<Fala>, String>),
     /// Uma gravação terminou ou andou.
     Gravacoes,
@@ -470,7 +466,6 @@ pub struct Janela {
     /// Formulário de lista à vista, mesmo com listas já cadastradas.
     adicionando: bool,
     chave: String,
-    chave_subdl: String,
 
     /// Recomendados, e de quais títulos e lista eles saíram.
     para_voce: Vec<Capa>,
@@ -557,7 +552,6 @@ impl Component for Janela {
             formulario: Formulario::default(),
             adicionando: false,
             chave: String::new(),
-            chave_subdl: String::new(),
             para_voce: Vec::new(),
             semeado: None,
             sugerindo: 0,
@@ -588,7 +582,6 @@ impl Component for Janela {
             _minuto: Some(context.set_timeout(MINUTO, Message::Minuto)),
         };
         j.chave.clone_from(&j.dados.chave_tmdb);
-        j.chave_subdl.clone_from(&j.dados.chave_subdl);
         _ = context.run_window(|w| {
             sistema::por_icone(w.as_raw());
             Message::Pronta(w.as_raw() as isize)
@@ -616,7 +609,6 @@ impl Component for Janela {
                 | Message::Fronteira
                 | Message::Contagem
                 | Message::Provada(_)
-                | Message::Achadas(..)
                 | Message::Falas(..)
                 | Message::Midia(_)
                 | Message::Acao(Acao::Player(_))
@@ -753,7 +745,6 @@ impl Component for Janela {
             Message::Contagem => self.contar(context),
             Message::Provada(vez) => self.fonte_provada(vez),
             Message::Dormir => self.hora_de_dormir(),
-            Message::Achadas(vez, r) => self.legendas_chegaram(vez, r),
             Message::Falas(vez, nome, r) => self.falas_chegaram(vez, nome, r),
             Message::Gravacoes => self.gravacoes_mudaram(context),
             Message::Marcados => self.conferir_marcados(context),
@@ -1139,19 +1130,6 @@ impl Janela {
                 if sim != self.dados.pular_aberturas {
                     self.mudar_dados(|d| d.pular_aberturas = sim);
                 }
-            }
-            Acao::ChaveSubdl(t) => self.chave_subdl = t,
-            Acao::GuardarChaveSubdl => {
-                let chave = self.chave_subdl.trim().to_string();
-                self.recado(
-                    if chave.is_empty() {
-                        "Chave do SubDL apagada."
-                    } else {
-                        "Chave do SubDL guardada."
-                    }
-                    .into(),
-                );
-                self.mudar_dados(|d| d.chave_subdl = chave);
             }
             Acao::HoraDoGuia(t) => self.guia_inicio = t,
             Acao::AbaEventos(i) => self.eventos.aba = i,
