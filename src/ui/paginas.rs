@@ -240,7 +240,7 @@ impl Janela {
             return carregando();
         }
         let c = cores(self.esquema);
-        if !self.tem_lista() {
+        if self.dados.listas.is_empty() {
             recado("Nenhuma lista", "Adicione uma lista em Ajustes para começar.", &c)
         } else {
             recado(
@@ -267,7 +267,7 @@ impl Janela {
     }
 
     fn inicio(&self, e: &Enviar) -> View {
-        if !self.tem_lista() {
+        if self.dados.listas.is_empty() {
             return rolagem(self.boas_vindas(e)).into();
         }
         let c = cores(self.esquema);
@@ -963,11 +963,6 @@ impl Janela {
                     )
                 }
                 (None, false) => "Assistir".to_string(),
-            };
-            let rotulo = if self.addons.esperando() {
-                "Procurando vídeos…".to_string()
-            } else {
-                rotulo
             };
             let acao = Acao::TocarTitulo(episodio, continuar);
             botoes.push(keyed(

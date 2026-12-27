@@ -4,7 +4,6 @@
 //! número do IMDb vem do Wikidata. Nenhum dos dois pede chave. A sinopse vem do TMDB, com a chave
 //! gratuita do próprio usuário.
 
-use crate::addons;
 use crate::dados;
 use crate::formato::normalizar;
 use crate::rede::{self, falha};
@@ -83,8 +82,6 @@ pub struct Procurado {
     pub nome: String,
     pub ano: String,
     pub serie: bool,
-    /// Com addons ligados, o código do IMDb também é procurado no catálogo público do Stremio.
-    pub pelo_stremio: bool,
 }
 
 /// Demora: fora da thread da janela. Chama `avisar` com a sinopse assim que ela chega e de novo
@@ -127,18 +124,7 @@ pub fn buscar(p: &Procurado, chave: &str, avisar: impl Fn(Info)) {
         avisar(info.clone());
     }
     if info.imdb.is_none() {
-        let stremio = |certo| {
-            p.pelo_stremio
-                .then(|| addons::codigo_pelo_nome(&p.nome, &p.ano, p.serie, certo))
-                .flatten()
-        };
-        // O Wikidata é exato, mas pode levar vários segundos.
-        info.imdb = stremio(true)
-            .or_else(|| codigo.and_then(|c| wikidata(c, p.serie)))
-            .or_else(|| stremio(false));
-        if info.imdb.is_some() {
-            avisar(info.clone());
-        }
+        info.imdb = codigo.and_then(|c| wikidata(c, p.serie));
     }
     info.nota = info.imdb.as_deref().and_then(nota);
     avisar(info);

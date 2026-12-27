@@ -7,7 +7,6 @@ pub mod guia;
 pub mod m3u;
 pub mod xtream;
 
-use crate::addons::Fala;
 use serde::{Deserialize, Serialize};
 
 /// Um endereço de vídeo com o que o servidor dele exige.
@@ -20,18 +19,6 @@ pub struct Fonte {
     pub agente: Option<String>,
     /// Par ClearKey `KID:CHAVE`.
     pub chave: Option<String>,
-    /// Outros cabeçalhos pedidos por um addon.
-    #[serde(default)]
-    pub cabecalhos: Vec<(String, String)>,
-    /// Nome do addon que trouxe a fonte; ausente nas da lista.
-    #[serde(default)]
-    pub addon: Option<String>,
-    #[serde(default)]
-    pub bytes: Option<u64>,
-    #[serde(default)]
-    pub altura: Option<u32>,
-    #[serde(default)]
-    pub fala: Option<Fala>,
 }
 
 impl Fonte {

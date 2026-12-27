@@ -1,6 +1,5 @@
 //! Arquivos do app em `%APPDATA%\SharkTV`, cifrados para o usuário do Windows (DPAPI).
 
-use crate::addons::Addon;
 use crate::formato::acervo::TipoTitulo;
 use crate::formato::{Fonte, normalizar};
 use serde::{Deserialize, Serialize};
@@ -96,7 +95,6 @@ pub struct Progresso {
 #[serde(default)]
 pub struct Dados {
     pub listas: Vec<Lista>,
-    pub addons: Vec<Addon>,
     pub favoritos: Vec<Favorito>,
     pub continuar: Vec<Progresso>,
     pub ultimo_canal: Option<String>,
@@ -127,10 +125,6 @@ pub struct Dados {
     pub ao_fechar: AoFechar,
     /// Já explicou que continua perto do relógio.
     pub avisou_relogio: bool,
-    /// O usuário leu o que um torrent expõe e aceitou.
-    pub usar_torrent: bool,
-    /// O maior torrent aceito, em GB.
-    pub torrent_maximo: u32,
     /// Do título ou canal, a fonte que tocou bem por último. São só resumos dos nomes e endereços.
     pub fontes_boas: Vec<(u64, u64)>,
 }
@@ -199,7 +193,6 @@ impl Default for Dados {
     fn default() -> Self {
         Self {
             listas: Vec::new(),
-            addons: Vec::new(),
             favoritos: Vec::new(),
             continuar: Vec::new(),
             ultimo_canal: None,
@@ -219,8 +212,6 @@ impl Default for Dados {
             aberturas: Vec::new(),
             ao_fechar: AoFechar::default(),
             avisou_relogio: false,
-            usar_torrent: false,
-            torrent_maximo: crate::torrent::MAXIMO,
             fontes_boas: Vec::new(),
         }
     }
@@ -442,7 +433,6 @@ impl Dados {
         let dados = Self {
             chave_tmdb: String::new(),
             fontes_boas: Vec::new(),
-            usar_torrent: false,
             ..self.clone()
         };
         Ok(serde_json::to_string_pretty(&Copia { sharktv: 1, dados })?)
@@ -459,11 +449,6 @@ impl Dados {
         for l in c.dados.listas {
             if !self.listas.contains(&l) {
                 self.listas.push(l);
-            }
-        }
-        for a in c.dados.addons {
-            if !self.addons.iter().any(|x| x.url == a.url) {
-                self.addons.push(a);
             }
         }
         for f in c.dados.favoritos {

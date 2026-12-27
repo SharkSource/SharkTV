@@ -87,7 +87,6 @@ impl Janela {
                     .unwrap_or_default(),
                 nome,
                 serie: tipo.eh_serie(),
-                pelo_stremio: false,
             })
             .collect();
         self.pedidos += 1;

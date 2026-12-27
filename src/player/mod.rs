@@ -1,7 +1,6 @@
 //! Player: abre a fonte, separa vídeo e áudio, decodifica na GPU e mantém os dois juntos.
 
 mod antena;
-pub(crate) use antena::{espaco_livre, temporario};
 mod audio;
 mod cinema;
 mod decod;

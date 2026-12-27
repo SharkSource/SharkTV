@@ -65,11 +65,7 @@ fn quem(item: &Item, fontes: &[Fonte]) -> Option<String> {
     match item {
         Item::Canal(c) => Some(format!("c|{}", c.nome)),
         Item::Titulo { capa, episodio, .. } => {
-            let versao = fontes
-                .iter()
-                .find(|f| f.addon.is_none())
-                .and_then(|f| f.nome.as_deref())
-                .unwrap_or_default();
+            let versao = fontes.first().and_then(|f| f.nome.as_deref()).unwrap_or_default();
             let serie = capa.tipo.eh_serie();
             Some(format!("t|{serie}|{}|{episodio:?}|{versao}", capa.nome))
         }
@@ -125,11 +121,7 @@ impl Janela {
         let Some(quem) = quem(item, fontes) else { return 0 };
         // A versão escolhida, dublada ou legendada, vale mais que a fonte.
         let n = match item {
-            Item::Titulo { .. } => {
-                let da_lista = fontes.iter().find(|f| f.addon.is_none()).map(|f| &f.nome);
-                let serve = |f: &&Fonte| f.addon.is_some() || Some(&f.nome) == da_lista;
-                fontes.iter().take_while(serve).count()
-            }
+            Item::Titulo { .. } => fontes.iter().take_while(|f| f.nome == fontes[0].nome).count(),
             _ => fontes.len(),
         };
         let v = &fontes[..n];
@@ -144,7 +136,7 @@ impl Janela {
     /// Anota as fontes que falharam e, quando uma toca, espera para ver se ela serve.
     pub(super) fn notar_fonte(&mut self, context: &ComponentContext<Self>) {
         let Some(t) = &mut self.player else { return };
-        let (n, agora) = (t.entregues.max(1), t.estado.fonte);
+        let (n, agora) = (t.fontes.len().max(1), t.estado.fonte);
         let falhou = t.estado.fase == Fase::Erro;
         if falhou || agora != t.em_uso {
             t.provada = None;
@@ -439,9 +431,6 @@ impl Janela {
             t.contagem = Some(CONTAGEM);
             t.lista = false;
             t.passo = Some(context.set_timeout(Duration::from_secs(1), Message::Contagem));
-        }
-        if let Some(Acao::TocarTitulo(proximo, _)) = self.vizinho(1) {
-            self.consultar_addons(proximo, context);
         }
     }
 

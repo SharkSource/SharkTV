@@ -11,7 +11,6 @@ use nucleo::dados::{Favorito, Grupo, Legenda, Progresso};
 use nucleo::formato::catalogo::Radio;
 use nucleo::formato::{Canal, Fonte, qualidade};
 use nucleo::player::{Estado, Fase, Pedido, Player, SEGUNDO, Tela, Tempo};
-use nucleo::torrent::eh_torrent;
 use nucleo::trechos::Trecho;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -55,10 +54,6 @@ pub enum Item {
 
 #[derive(Clone)]
 pub enum Controle {
-    /// Resposta à pergunta sobre torrents.
-    Torrent(bool),
-    /// Nome e endereço.
-    LegendaDoAddon(String, String),
     Pausar,
     /// Pausado ou não, como pedem as teclas de mídia.
     Pausa(bool),
@@ -153,13 +148,6 @@ pub struct Tocador {
     pub em_uso: usize,
     pub provada: Option<ComponentTimer>,
     pub erro_legenda: Option<String>,
-    /// Fonte por torrent que espera o aceite do usuário, e de onde ela começa.
-    pub pergunta: Option<(usize, Tempo)>,
-    pub recusou: bool,
-    /// Do título ou episódio, como os addons conhecem.
-    pub codigo: Option<String>,
-    /// Quantas fontes o player recebeu; as que chegaram depois só tocam se escolhidas.
-    pub entregues: usize,
 }
 
 pub fn tecla(k: VirtualKey) -> Option<Controle> {
@@ -216,11 +204,8 @@ impl Tocador {
     }
 
     /// Dublado ou legendado, conforme a fonte em uso.
-    pub fn versao(&self, fonte: usize) -> String {
-        let f = self.fontes.get(fonte).filter(|f| f.addon.is_none());
-        // Tocando a de um addon, continua valendo a escolha feita na página.
-        let f = f.or_else(|| self.fontes.iter().find(|f| f.addon.is_none()));
-        f.and_then(|f| f.nome.clone()).unwrap_or_default()
+    fn versao(&self, fonte: usize) -> String {
+        self.fontes.get(fonte).and_then(|f| f.nome.clone()).unwrap_or_default()
     }
 
     /// `1080p · fonte 1 de 2`.
@@ -306,10 +291,6 @@ impl Janela {
                 em_uso: 0,
                 provada: None,
                 erro_legenda: None,
-                codigo: None,
-                pergunta: None,
-                recusou: false,
-                entregues: 0,
             });
             // Trocar de rádio para vídeo não desliga o timer.
             self.programar_sono(sono, context);
@@ -321,7 +302,7 @@ impl Janela {
         if let Some(t) = &mut self.player {
             t.vez = self.pedidos;
             t.fontes = fontes;
-            (t.alvo, t.codigo, t.recusou) = (None, None, false);
+            t.alvo = None;
             (t.da_base, t.trechos, t.pulados) = (Vec::new(), Vec::new(), Vec::new());
             (t.marcando, t.nota) = (None, None);
             (t.codigos, t.trecho, t.desde_trecho) = (None, None, None);
@@ -340,32 +321,18 @@ impl Janela {
         self.mostrar_controles(context);
     }
 
-    pub(super) fn reproduzir(&mut self, primeira: usize, inicio: Tempo) {
+    fn reproduzir(&mut self, primeira: usize, inicio: Tempo) {
         let minutos = Tempo::from(self.dados.rever_canal);
-        let aceitou = self.dados.usar_torrent;
         if let Some(t) = &mut self.player {
-            t.pergunta = None;
-            if !aceitou && t.fontes.get(primeira).is_some_and(|f| eh_torrent(&f.url)) {
-                t.player.parar();
-                t.estado = t.player.estado();
-                t.pergunta = Some((primeira, inicio));
-                (t.em_uso, t.provada, t.entregues) = (primeira, None, 0);
-                return;
-            }
-            // Sem o aceite, um torrent não entra nem como reserva; o lugar dele fica vazio.
-            let fontes = t.fontes.iter().map(|f| match eh_torrent(&f.url) && !aceitou {
-                true => Fonte::default(),
-                false => f.clone(),
-            });
             t.player.tocar(Pedido {
-                fontes: fontes.collect(),
+                fontes: t.fontes.clone(),
                 primeira,
                 inicio,
                 altura_maxima: self.dados.altura_maxima,
                 canal: matches!(t.item, Item::Canal(_)).then_some(minutos * 60 * SEGUNDO),
             });
             t.estado = t.player.estado();
-            (t.em_uso, t.provada, t.entregues) = (primeira, None, t.fontes.len());
+            (t.em_uso, t.provada) = (primeira, None);
         }
     }
 
@@ -402,7 +369,7 @@ impl Janela {
         }
     }
 
-    pub(super) fn comecar_titulo(&mut self, ep: Option<(u16, u16)>, continuar: bool, context: &ComponentContext<Self>) {
+    pub(super) fn tocar_titulo(&mut self, ep: Option<(u16, u16)>, continuar: bool, context: &ComponentContext<Self>) {
         let Some(d) = &self.detalhe else { return };
         let Some(Ok(conteudo)) = &d.conteudo else { return };
         let (versoes, episodio) = match &**conteudo {
@@ -427,7 +394,6 @@ impl Janela {
                 })
             })
             .collect();
-        let (fontes, codigo) = self.com_addons(fontes, v.nome, episodio);
         let parou = self
             .dados
             .progresso(d.capa.tipo, &d.capa.nome)
@@ -437,9 +403,6 @@ impl Janela {
         capa.imagem = capa.imagem.or_else(|| self.fichas.capa(capa.tipo, &capa.nome));
         let item = Item::Titulo { capa, episodio, fontes };
         self.tocar(item, Tempo::from(parou) * SEGUNDO, context);
-        if let Some(t) = &mut self.player {
-            t.codigo = codigo;
-        }
     }
 
     pub(super) fn fechar_player(&mut self) {
@@ -500,9 +463,6 @@ impl Janela {
             return;
         }
         self.acertar_trecho(context);
-        if fase == Fase::Erro {
-            self.sobrou_torrent();
-        }
         match fase {
             Fase::Fim => self.episodio_acabou(context),
             _ => self.mostrar_controles(context),
@@ -669,11 +629,6 @@ impl Janela {
                 return;
             }
             Controle::Audio(id) => t.player.escolher_audio(id),
-            Controle::Torrent(sim) => return self.responder_torrent(sim),
-            Controle::Fonte(i) if !self.dados.usar_torrent && t.fontes.get(i).is_some_and(|f| eh_torrent(&f.url)) => {
-                t.pergunta = Some((i, t.estado.duracao.map_or(0, |_| t.player.estado().posicao)));
-                t.player.pausar(true);
-            }
             Controle::Fonte(_) | Controle::Repetir => {
                 let inicio = t.estado.duracao.map_or(0, |_| t.player.estado().posicao);
                 let i = if let Controle::Fonte(i) = c { i } else { 0 };
@@ -714,7 +669,6 @@ impl Janela {
             Controle::ApagarMarca => self.apagar_abertura(context),
             Controle::PularTrecho => self.pular_trecho(context),
             Controle::AbrirLegenda => self.abrir_legenda(context),
-            Controle::LegendaDoAddon(nome, url) => self.baixar_legenda(nome, url, context),
             Controle::FecharErro => t.erro_legenda = None,
             Controle::AtrasarLegenda(n) => {
                 if t.estado.legenda.is_none() {
@@ -844,7 +798,6 @@ impl Janela {
         itens.push(MenuItem::separator("linha"));
         itens.push(MenuItem::item(acoes.len(), marcada("Abrir arquivo…", false)));
         acoes.push(Controle::AbrirLegenda);
-        itens.extend(self.submenu_dos_addons(&mut acoes));
         if t.estado.legenda.is_some() {
             let s = format!("{:+.1} s", segundos(t.estado.atraso)).replace('.', ",");
             let nome = format!("Sincronia: {}", if t.estado.atraso == 0 { "normal" } else { &s });
@@ -883,26 +836,14 @@ impl Janela {
 
     /// Espera ou erro, no centro do vídeo.
     fn meio(&self, t: &Tocador, e: &Enviar) -> Option<View> {
-        if t.pergunta.is_some() {
-            return Some(Self::pergunta_do_torrent(e));
-        }
         let v: View = match t.estado.fase {
             Fase::Fim => self.cartao_do_proximo(t, e)?,
-            Fase::Abrindo | Fase::Carregando => {
-                let mut v = vec![keyed(
-                    "anel",
-                    ProgressRing::new()
-                        .is_active(true)
-                        .width(48.0)
-                        .height(48.0)
-                        .automation_name("Carregando"),
-                )];
-                if let Some(s) = nucleo::rede::situacao() {
-                    let s = texto(s, CORPO).foreground(BRANCO);
-                    v.push(keyed("situacao", s.horizontal_alignment(HorizontalAlignment::Center)));
-                }
-                StackPanel::new().spacing(14.0).keyed_children(v).into()
-            }
+            Fase::Abrindo | Fase::Carregando => ProgressRing::new()
+                .is_active(true)
+                .width(48.0)
+                .height(48.0)
+                .automation_name("Carregando")
+                .into(),
             Fase::Erro => StackPanel::new()
                 .spacing(14.0)
                 .max_width(460.0)

@@ -1,6 +1,5 @@
 //! Junta todas as listas do usuário em um só acervo, carregado em segundo plano.
 
-use crate::addons::Addon;
 use crate::dados::{self, Lista};
 use crate::formato::acervo::{self, Destaque, Detalhes, Episodio, Fichas, Indice, TipoTitulo, Versao, marca};
 use crate::formato::catalogo::{self, Radio};
@@ -137,9 +136,8 @@ fn com_barra(url: &str) -> Option<String> {
 ///
 /// O que já foi baixado antes aparece na hora; depois, só o que mudou no servidor é refeito.
 /// Canais, rádios e títulos chegam já juntos com os das listas anteriores, na ordem das listas.
-/// Os canais dos addons vêm por último.
-pub fn carregar(listas: &[Lista], addons: &[Addon], adulto: bool, enviar: &(impl Fn(Parte) + Sync)) {
-    let canais = Mutex::new(vec![Vec::new(); listas.len() + addons.len()]);
+pub fn carregar(listas: &[Lista], adulto: bool, enviar: &(impl Fn(Parte) + Sync)) {
+    let canais = Mutex::new(vec![Vec::new(); listas.len()]);
     let radios = Mutex::new(vec![Vec::new(); listas.len()]);
     let titulos = Mutex::new(vec![Vec::new(); listas.len()]);
     let fichas: Mutex<Option<Arc<Fichas>>> = Mutex::default();
@@ -149,7 +147,15 @@ pub fn carregar(listas: &[Lista], addons: &[Addon], adulto: bool, enviar: &(impl
             let juntar = {
                 let (canais, radios) = (&canais, &radios);
                 move |p: Parte| match p {
-                    Parte::Canais(c) => juntar_canais(canais, i, c, enviar),
+                    Parte::Canais(c) => {
+                        let mut v = canais.lock().unwrap();
+                        v[i] = c;
+                        let mut todos = Vec::new();
+                        for c in v.iter() {
+                            catalogo::juntar(&mut todos, c.clone());
+                        }
+                        enviar(Parte::Canais(todos));
+                    }
                     Parte::Radios(r) => {
                         let mut v = radios.lock().unwrap();
                         v[i] = r;
@@ -194,36 +200,7 @@ pub fn carregar(listas: &[Lista], addons: &[Addon], adulto: bool, enviar: &(impl
                 uma(l, adulto, &Leitor::novo(false), &juntar);
             });
         }
-        for (i, a) in addons.iter().enumerate().filter(|a| a.1.ligado && a.1.tem_canais()) {
-            let canais = &canais;
-            s.spawn(move || {
-                let ler = |leitor: &Leitor| a.canais(adulto, |u| leitor.texto(u));
-                let copias = Leitor::novo(true);
-                let lugar = listas.len() + i;
-                if let Ok(c) = ler(&copias) {
-                    juntar_canais(canais, lugar, c, enviar);
-                    if !copias.conferir() {
-                        return;
-                    }
-                }
-                match ler(&Leitor::novo(false)) {
-                    Ok(c) => juntar_canais(canais, lugar, c, enviar),
-                    Err(e) => avisar(&format!("os canais de “{}”", a.nome), Err(e), enviar),
-                }
-            });
-        }
     });
-}
-
-/// Troca os canais de uma lista ou addon e entrega todos juntos.
-fn juntar_canais(canais: &Mutex<Vec<Vec<Canal>>>, i: usize, novos: Vec<Canal>, enviar: &(impl Fn(Parte) + Sync)) {
-    let mut v = canais.lock().unwrap();
-    v[i] = novos;
-    let mut todos = Vec::new();
-    for c in v.iter() {
-        catalogo::juntar(&mut todos, c.clone());
-    }
-    enviar(Parte::Canais(todos));
 }
 
 /// O nome sem o que só diz qual é a versão, com os números romanos trocados: "Superman IV Dublado"

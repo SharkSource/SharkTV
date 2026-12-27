@@ -29,14 +29,6 @@ const ALTURAS: [(u32, &str); 6] = [
     (MAIOR_ALTURA, "A maior disponível"),
 ];
 
-/// Tamanho máximo de um torrent, em GB.
-const TORRENTS: [(u32, &str); 4] = [
-    (10, "Até 10 GB"),
-    (25, "Até 25 GB"),
-    (50, "Até 50 GB"),
-    (100, "Até 100 GB"),
-];
-
 const FECHAR: [(AoFechar, &str); 3] = [
     (AoFechar::Ficar, "Ficar perto do relógio"),
     (AoFechar::SeMarcado, "Ficar só com algo marcado"),
@@ -57,7 +49,7 @@ fn eh_link(t: &str) -> bool {
 }
 
 /// Só o servidor: o resto do link pode ter usuário e senha.
-pub fn servidor(url: &str) -> &str {
+fn servidor(url: &str) -> &str {
     let depois = url.split("://").nth(1).unwrap_or(url);
     let s = depois.split(['/', '?']).next().unwrap_or(depois);
     s.rsplit('@').next().unwrap_or(s)
@@ -379,7 +371,7 @@ impl Janela {
                 .enumerate()
                 .map(|(i, l)| self.uma_lista(i, l, &c, e)),
         );
-        if self.tem_lista() {
+        if !self.dados.listas.is_empty() {
             let situacao = if self.carregando {
                 "Carregando…".to_string()
             } else {
@@ -418,42 +410,6 @@ impl Janela {
                 ),
             ));
         }
-        v.push(keyed("addons", grupo("Addons")));
-        v.extend(self.ajustes_dos_addons(&c, e));
-        v.push(keyed(
-            "torrent",
-            opcao(
-                "Vídeos por torrent",
-                "Só dos addons que os oferecem. Quem compartilha o vídeo pode ver o seu endereço IP. O arquivo é apagado ao fechar o vídeo. Desligado, o app pergunta antes.",
-                ToggleSwitch::new()
-                    .min_width(0.0)
-                    .is_on(self.dados.usar_torrent)
-                    .automation_name("Vídeos por torrent")
-                    .on_content("")
-                    .off_content("")
-                    .on_toggled(e.callback(|s: bool| Message::Acao(Acao::UsarTorrent(s))))
-                    .into(),
-            ),
-        ));
-        v.push(keyed(
-            "torrent-maximo",
-            opcao(
-                "Tamanho máximo do torrent",
-                "Vídeos em 4K costumam passar de 10 GB. O espaço no disco só é usado com o vídeo aberto.",
-                combo(
-                    "Tamanho máximo do torrent",
-                    (224.0, 32.0),
-                    TORRENTS.map(|t| t.1.to_string()).to_vec(),
-                    TORRENTS
-                        .iter()
-                        .position(|t| t.0 >= self.dados.torrent_maximo)
-                        .unwrap_or(0),
-                    10,
-                    e,
-                    |i| Acao::TorrentMaximo(TORRENTS[i].0),
-                ),
-            ),
-        ));
         v.push(keyed("reproducao", grupo("Reprodução")));
         let atual = ALTURAS
             .iter()
@@ -463,7 +419,7 @@ impl Janela {
             "qualidade",
             opcao(
                 "Qualidade máxima",
-                "Usada quando há mais de uma para escolher. Vale a partir do próximo vídeo.",
+                "Usada quando o canal oferece mais de uma. Vale a partir do próximo vídeo.",
                 combo(
                     "Qualidade máxima",
                     (224.0, 32.0),
@@ -603,7 +559,7 @@ impl Janela {
             "exportar",
             opcao(
                 "Exportar e importar",
-                "Favoritos, histórico, vistos, listas e addons em um arquivo. Ele não é cifrado e pode conter o usuário e a senha das suas listas e os links dos addons: guarde-o em lugar seguro. Importar soma ao que já existe.",
+                "Favoritos, histórico, vistos e listas em um arquivo. Ele não é cifrado e pode conter o usuário e a senha das suas listas: guarde-o em lugar seguro. Importar soma ao que já existe.",
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)

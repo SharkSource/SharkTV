@@ -1,6 +1,5 @@
 //! A janela: guarda o estado, recebe as ações e escolhe o que mostrar.
 
-mod addons;
 mod ajustes;
 mod apoio;
 mod cartoes;
@@ -16,12 +15,10 @@ use crate::aviso;
 use crate::bandeja::{self, Pedido};
 use crate::midia::{Botao, Midia};
 use crate::sistema::{self, Arquivo};
-use addons::Addons;
 use ajustes::Formulario;
 use apoio::Dormir;
 use cartoes::Capa;
 use gravacoes::Gravado;
-use nucleo::addons::{Addon, Resposta};
 use nucleo::atualizacao::{self, Nova};
 use nucleo::biblioteca::{self, Conteudo, Parte, Titulo};
 use nucleo::dados::{AoFechar, Dados, Favorito, Legenda, Lista, Marcado};
@@ -33,7 +30,6 @@ use nucleo::jogos::{self, Jogo};
 use nucleo::notas::{self, Info, Obra, Pessoa, Procurado, Sobre};
 use nucleo::player::{Fala, Gravacao};
 use nucleo::relacionados::{self, Alvo};
-use nucleo::torrent;
 use nucleo::trechos::Trecho;
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -203,12 +199,6 @@ pub enum Acao {
     LimparHistorico,
     Legenda(Legenda),
     ChaveTmdb(String),
-    LinkDoAddon(String),
-    AdicionarAddon,
-    LigarAddon(usize, bool),
-    RemoverAddon(usize),
-    UsarTorrent(bool),
-    TorrentMaximo(u32),
     GuardarChave,
     Exportar,
     Importar,
@@ -237,12 +227,6 @@ pub enum Message {
     Conteudo(u32, std::result::Result<Arc<Conteudo>, String>),
     Arquivo(Option<PathBuf>),
     Info(u32, Info),
-    /// Não vem mais nada sobre o título.
-    InfoCompleta(u32),
-    /// Código do título ou episódio e o que um addon tem para ele.
-    DoAddon(String, Resposta),
-    PrazoDosAddons,
-    AddonLido(std::result::Result<Addon, String>),
     /// Obras da pessoa, ou nada quando o TMDB não respondeu.
     Obras(u32, Option<Vec<Obra>>),
     Placares(Vec<Jogo>),
@@ -327,8 +311,6 @@ pub struct Detalhe {
     info: Info,
     /// O TMDB já respondeu, ou não há chave para perguntar.
     respondido: bool,
-    /// Não vem mais nada em `info`.
-    completo: bool,
     /// Da lista do usuário.
     colecao: Vec<Capa>,
     parecidos: Vec<Capa>,
@@ -490,7 +472,6 @@ pub struct Janela {
     guia_inicio: i64,
     eventos: Eventos,
     formulario: Formulario,
-    addons: Addons,
     /// Formulário de lista à vista, mesmo com listas já cadastradas.
     adicionando: bool,
     chave: String,
@@ -580,7 +561,6 @@ impl Component for Janela {
             formulario: Formulario::default(),
             adicionando: false,
             chave: String::new(),
-            addons: Addons::default(),
             para_voce: Vec::new(),
             semeado: None,
             sugerindo: 0,
@@ -618,10 +598,8 @@ impl Component for Janela {
         j.carregar(context);
         context.spawn_background(|_| {
             atualizacao::limpar();
-            torrent::limpar();
             Message::Nada
         });
-        torrent::definir_maximo(j.dados.torrent_maximo);
         j.procurar_versao(false, context);
         j
     }
@@ -711,7 +689,6 @@ impl Component for Janela {
                     }
                 }
                 self.buscar_episodios(id, context);
-                self.preparar_addons(context);
             }
             Message::Arquivo(c) => {
                 if let Some(c) = c {
@@ -730,17 +707,7 @@ impl Component for Janela {
                 }
                 self.buscar_episodios(id, context);
                 self.buscar_trechos(context);
-                self.preparar_addons(context);
             }
-            Message::InfoCompleta(id) => {
-                if let Some(d) = achar_detalhe(&mut self.detalhe, &mut self.passos, id) {
-                    d.completo = true;
-                }
-                self.preparar_addons(context);
-            }
-            Message::DoAddon(id, r) => self.addon_respondeu(id, r, context),
-            Message::PrazoDosAddons => self.parar_de_esperar(context),
-            Message::AddonLido(r) => self.addon_lido(r, context),
             Message::Obras(id, o) => {
                 let antes = self.passos.iter_mut().filter_map(|p| match p {
                     Passo::Artista(a) => Some(a),
@@ -1206,23 +1173,6 @@ impl Janela {
             Acao::Pagina(url) => sistema::abrir_pagina(&url),
             Acao::Legenda(l) => self.mudar_dados(|d| d.legenda = l),
             Acao::ChaveTmdb(t) => self.chave = t,
-            Acao::LinkDoAddon(t) => {
-                if t != self.addons.link {
-                    (self.addons.link, self.addons.erro) = (t, None);
-                }
-            }
-            Acao::AdicionarAddon => self.ler_addon(context),
-            Acao::LigarAddon(i, sim) => self.ligar_addon(i, sim, context),
-            Acao::UsarTorrent(sim) => {
-                if sim != self.dados.usar_torrent {
-                    self.mudar_dados(|d| d.usar_torrent = sim);
-                }
-            }
-            Acao::TorrentMaximo(gb) => {
-                torrent::definir_maximo(gb);
-                self.mudar_dados(|d| d.torrent_maximo = gb);
-            }
-            Acao::RemoverAddon(i) => self.remover_addon(i, context),
             Acao::GuardarChave => {
                 let chave = self.chave.trim().to_string();
                 self.recado(
@@ -1494,7 +1444,7 @@ impl Janela {
         self.carregado = Instant::now();
         self.avisos.clear();
         self.versao += 1;
-        self.carregando = self.tem_lista();
+        self.carregando = !self.dados.listas.is_empty();
         if !self.carregando {
             self.canais = Rc::default();
             self.radios = Rc::default();
@@ -1507,7 +1457,6 @@ impl Janela {
             return;
         }
         let (n, listas, adulto) = (self.carga, self.dados.listas.clone(), self.dados.mostrar_adulto);
-        let addons = self.dados.addons.clone();
         // Listas removidas não mandam mais nada, então o que era só delas sai aqui.
         let tem_saimo = listas.iter().any(|l| matches!(l, Lista::Saimo { .. }));
         if !tem_saimo {
@@ -1519,9 +1468,7 @@ impl Janela {
         }
         let envio = context.completion();
         context.spawn_background(move |_| {
-            biblioteca::carregar(&listas, &addons, adulto, &|p| {
-                _ = envio.clone().complete(Message::Parte(n, p))
-            });
+            biblioteca::carregar(&listas, adulto, &|p| _ = envio.clone().complete(Message::Parte(n, p)));
             Message::Carregou(n)
         });
     }
@@ -1780,7 +1727,6 @@ impl Janela {
             retomar: false,
             info: Info::default(),
             respondido: self.dados.chave_tmdb.is_empty(),
-            completo: false,
             colecao: Vec::new(),
             parecidos: Vec::new(),
             sobre: HashMap::new(),
@@ -1790,13 +1736,12 @@ impl Janela {
             nome: d.capa.nome.clone(),
             ano: t.as_ref().map(|t| t.ano.to_string()).unwrap_or_default(),
             serie: tipo.eh_serie(),
-            pelo_stremio: self.addons_ligados().next().is_some(),
         };
         let chave = self.dados.chave_tmdb.clone();
         let envio = context.completion();
         context.spawn_background(move |_| {
             notas::buscar(&procurado, &chave, |i| _ = envio.clone().complete(Message::Info(id, i)));
-            Message::InfoCompleta(id)
+            Message::Nada
         });
         match t {
             Some(t) => {
@@ -1902,8 +1847,6 @@ impl Drop for Janela {
     fn drop(&mut self) {
         self.salvar_ponto();
         self.gravacoes.iter().for_each(|g| g.1.parar());
-        self.player = None;
-        torrent::encerrar();
         self.gravacoes.iter().for_each(|g| g.1.esperar(Duration::from_secs(5)));
     }
 }
