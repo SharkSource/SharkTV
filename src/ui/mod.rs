@@ -740,7 +740,7 @@ impl Component for Janela {
             }
             Message::DoAddon(id, r) => self.addon_respondeu(id, r, context),
             Message::PrazoDosAddons => self.parar_de_esperar(context),
-            Message::AddonLido(r) => self.addon_lido(r),
+            Message::AddonLido(r) => self.addon_lido(r, context),
             Message::Obras(id, o) => {
                 let antes = self.passos.iter_mut().filter_map(|p| match p {
                     Passo::Artista(a) => Some(a),
@@ -1212,7 +1212,7 @@ impl Janela {
                 }
             }
             Acao::AdicionarAddon => self.ler_addon(context),
-            Acao::LigarAddon(i, sim) => self.ligar_addon(i, sim),
+            Acao::LigarAddon(i, sim) => self.ligar_addon(i, sim, context),
             Acao::UsarTorrent(sim) => {
                 if sim != self.dados.usar_torrent {
                     self.mudar_dados(|d| d.usar_torrent = sim);
@@ -1222,7 +1222,7 @@ impl Janela {
                 torrent::definir_maximo(gb);
                 self.mudar_dados(|d| d.torrent_maximo = gb);
             }
-            Acao::RemoverAddon(i) => self.remover_addon(i),
+            Acao::RemoverAddon(i) => self.remover_addon(i, context),
             Acao::GuardarChave => {
                 let chave = self.chave.trim().to_string();
                 self.recado(
@@ -1494,7 +1494,7 @@ impl Janela {
         self.carregado = Instant::now();
         self.avisos.clear();
         self.versao += 1;
-        self.carregando = !self.dados.listas.is_empty();
+        self.carregando = self.tem_lista();
         if !self.carregando {
             self.canais = Rc::default();
             self.radios = Rc::default();
@@ -1507,6 +1507,7 @@ impl Janela {
             return;
         }
         let (n, listas, adulto) = (self.carga, self.dados.listas.clone(), self.dados.mostrar_adulto);
+        let addons = self.dados.addons.clone();
         // Listas removidas não mandam mais nada, então o que era só delas sai aqui.
         let tem_saimo = listas.iter().any(|l| matches!(l, Lista::Saimo { .. }));
         if !tem_saimo {
@@ -1518,7 +1519,9 @@ impl Janela {
         }
         let envio = context.completion();
         context.spawn_background(move |_| {
-            biblioteca::carregar(&listas, adulto, &|p| _ = envio.clone().complete(Message::Parte(n, p)));
+            biblioteca::carregar(&listas, &addons, adulto, &|p| {
+                _ = envio.clone().complete(Message::Parte(n, p))
+            });
             Message::Carregou(n)
         });
     }

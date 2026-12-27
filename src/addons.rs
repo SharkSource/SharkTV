@@ -2,14 +2,15 @@
 //!
 //! Protocolo: <https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md>
 
-use crate::formato::{Fonte, normalizar, qualidade};
+use crate::formato::{Canal, Fonte, eh_adulto, normalizar, qualidade};
 use crate::rede::{self, falha};
 use crate::torrent::{self, eh_torrent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cmp::Reverse;
 use std::io;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const MANIFESTO: &str = "/manifest.json";
 /// Um addon lento não segura o vídeo.
@@ -17,6 +18,11 @@ const PRAZO: Duration = Duration::from_secs(10);
 /// Respostas maiores que isto não são de um addon que funcione direito.
 const MAXIMO_FONTES: usize = 60;
 const MAXIMO_LEGENDAS: usize = 400;
+/// Por catálogo.
+const MAXIMO_CANAIS: usize = 3000;
+const MAXIMO_GENEROS: usize = 40;
+/// Marca o endereço que ainda precisa ser perguntado ao addon.
+const A_PERGUNTAR: &str = "addon:";
 
 /// O que um addon sabe responder, e para quais códigos.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +34,17 @@ pub struct Recurso {
     pub prefixos: Vec<String>,
 }
 
+/// Lista de canais de um addon.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Catalogo {
+    pub id: String,
+    /// Quando o addon só responde por gênero, todos eles; senão, vazio.
+    pub generos: Vec<String>,
+    /// Entrega aos pedaços.
+    pub paginas: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Addon {
@@ -37,6 +54,8 @@ pub struct Addon {
     pub ligado: bool,
     pub adulto: bool,
     pub recursos: Vec<Recurso>,
+    /// Só os de canais ao vivo.
+    pub catalogos: Vec<Catalogo>,
 }
 
 /// Legenda oferecida por um addon, ainda não baixada.
@@ -134,7 +153,7 @@ fn do_manifesto(url: String, v: &Value) -> io::Result<Addon> {
                 prefixos: if p.is_array() { textos(p) } else { prefixos.clone() },
             })
         })
-        .filter(|r| ["stream", "subtitles"].contains(&r.nome.as_str()))
+        .filter(|r| ["stream", "subtitles", "meta"].contains(&r.nome.as_str()))
         .collect();
     let a = Addon {
         url,
@@ -142,11 +161,47 @@ fn do_manifesto(url: String, v: &Value) -> io::Result<Addon> {
         ligado: true,
         adulto: v["behaviorHints"]["adult"] == true,
         recursos,
+        catalogos: catalogos(&v["catalogs"]),
     };
     if a.oferece().is_empty() {
-        return Err(falha("este addon não tem vídeos nem legendas que o SharkTV use"));
+        return Err(falha(
+            "este addon não tem vídeos, canais nem legendas que o SharkTV use",
+        ));
     }
     Ok(a)
+}
+
+/// Os catálogos de canais que dá para ler sem perguntar nada ao usuário.
+fn catalogos(v: &Value) -> Vec<Catalogo> {
+    let itens = v.as_array().map(Vec::as_slice).unwrap_or_default();
+    itens
+        .iter()
+        .filter(|c| c["type"] == "tv")
+        .filter_map(|c| {
+            let mut catalogo = Catalogo {
+                id: c["id"].as_str()?.into(),
+                ..Catalogo::default()
+            };
+            for e in c["extra"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                match (e["name"].as_str()?, e["isRequired"] == true) {
+                    ("skip", _) => catalogo.paginas = true,
+                    ("genre", true) => {
+                        catalogo.generos = textos(&e["options"]);
+                        catalogo.generos.truncate(MAXIMO_GENEROS);
+                        if catalogo.generos.is_empty() {
+                            return None;
+                        }
+                    }
+                    // Uma busca, por exemplo.
+                    (_, true) => return None,
+                    _ => {}
+                }
+            }
+            // O jeito antigo de dizer o mesmo.
+            let exige = textos(&c["extraRequired"]);
+            (exige.is_empty() || !catalogo.generos.is_empty()).then_some(catalogo)
+        })
+        .collect()
 }
 
 impl Addon {
@@ -160,11 +215,99 @@ impl Addon {
     pub fn oferece(&self) -> Vec<&'static str> {
         [
             ("Vídeos", self.tem("stream", &["movie", "series"])),
+            ("Canais", self.tem_canais()),
             ("Legendas", self.tem("subtitles", &["movie", "series"])),
         ]
         .into_iter()
         .filter_map(|(n, sim)| sim.then_some(n))
         .collect()
+    }
+
+    pub fn tem_canais(&self) -> bool {
+        !self.catalogos.is_empty() && (self.tem("stream", &["tv"]) || self.tem("meta", &["tv"]))
+    }
+
+    /// Os canais do addon, com `ler` buscando cada página. O endereço do vídeo só é pedido ao tocar.
+    pub fn canais(&self, adulto: bool, ler: impl Fn(&str) -> io::Result<String>) -> io::Result<Vec<Canal>> {
+        let mut v: Vec<Canal> = Vec::new();
+        let mut erro = None;
+        for c in &self.catalogos {
+            let sem = [String::new()];
+            for g in if c.generos.is_empty() { &sem[..] } else { &c.generos } {
+                let mut vistos = 0;
+                loop {
+                    let filtros: Vec<String> = [
+                        (!g.is_empty()).then(|| format!("genre={}", codificar(g))),
+                        (vistos > 0).then(|| format!("skip={vistos}")),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    let url = self.endereco_com("catalog", "tv", &c.id, &filtros.join("&"));
+                    let pagina = ler(&url).and_then(|t| {
+                        serde_json::from_str::<Value>(&t)
+                            .map_err(|_| falha("o addon respondeu algo que não dá para ler"))
+                    });
+                    let pagina = match pagina {
+                        Ok(p) => p,
+                        Err(e) => {
+                            erro.get_or_insert(e);
+                            break;
+                        }
+                    };
+                    let itens = pagina["metas"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    let antes = v.len();
+                    for canal in itens.iter().filter_map(|m| self.canal(m, adulto)) {
+                        if !v.iter().any(|x| x.fontes[0].url == canal.fontes[0].url) {
+                            v.push(canal);
+                        }
+                    }
+                    vistos += itens.len();
+                    // Página repetida: o addon ignora o pedido de continuar.
+                    if !c.paginas || v.len() == antes || vistos >= MAXIMO_CANAIS {
+                        break;
+                    }
+                }
+            }
+        }
+        match erro {
+            Some(e) if v.is_empty() => Err(e),
+            _ => Ok(v),
+        }
+    }
+
+    fn canal(&self, m: &Value, adulto: bool) -> Option<Canal> {
+        let id = m["id"].as_str().filter(|i| !i.is_empty())?;
+        let nome: String = m["name"]
+            .as_str()?
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect();
+        let nome = nome.trim();
+        let generos = textos(&m["genres"]).join(" ");
+        if nome.is_empty() || !adulto && (self.adulto || eh_adulto(&generos, nome)) {
+            return None;
+        }
+        let serve = |r: &str| {
+            self.recursos.iter().any(|x| {
+                x.nome == r
+                    && x.tipos.iter().any(|t| t == "tv")
+                    && (x.prefixos.is_empty() || x.prefixos.iter().any(|p| id.starts_with(p.as_str())))
+            })
+        };
+        let recurso = ["stream", "meta"].into_iter().find(|r| serve(r))?;
+        let imagem = |c: &str| m[c].as_str().filter(|u| eh_http(u)).map(String::from);
+        Some(Canal {
+            nome: nome.into(),
+            categoria: self.nome.clone(),
+            logo: imagem("logo").or_else(|| imagem("poster")),
+            fontes: vec![Fonte {
+                nome: Some(self.nome.clone()),
+                addon: Some(self.nome.clone()),
+                ..Fonte::nova(format!("{A_PERGUNTAR}{}", self.endereco(recurso, "tv", id)))
+            }],
+        })
     }
 
     pub fn atende(&self, recurso: &str, tipo: &str, id: &str) -> bool {
@@ -177,9 +320,14 @@ impl Addon {
     }
 
     fn endereco(&self, recurso: &str, tipo: &str, id: &str) -> String {
+        self.endereco_com(recurso, tipo, id, "")
+    }
+
+    fn endereco_com(&self, recurso: &str, tipo: &str, id: &str, filtros: &str) -> String {
         // O que vier depois do manifesto, como `?chave=…`, vale para todos os pedidos.
         let (base, resto) = self.url.split_once(MANIFESTO).unwrap_or((&self.url, ""));
-        format!("{base}/{recurso}/{tipo}/{}.json{resto}", codificar(id))
+        let barra = if filtros.is_empty() { "" } else { "/" };
+        format!("{base}/{recurso}/{tipo}/{}{barra}{filtros}.json{resto}", codificar(id))
     }
 
     fn pedir(&self, recurso: &str, tipo: &str, id: &str) -> io::Result<Value> {
@@ -234,6 +382,57 @@ impl Addon {
         }
         r
     }
+}
+
+/// O último canal perguntado, qual das respostas abriu e quando.
+static ULTIMA: Mutex<Option<(String, usize, Instant)>> = Mutex::new(None);
+/// Abrir de novo dentro deste tempo quer dizer que aquela não tocou bem.
+const DE_NOVO: Duration = Duration::from_secs(60);
+
+pub fn falta_perguntar(url: &str) -> bool {
+    url.starts_with(A_PERGUNTAR)
+}
+
+/// Pergunta ao addon onde está o canal e abre com `abrir` o primeiro endereço que funcionar.
+pub fn abrir_canal<T>(url: &str, altura: u32, abrir: impl Fn(&Fonte) -> io::Result<T>) -> io::Result<T> {
+    let pedido = url.strip_prefix(A_PERGUNTAR).unwrap_or(url);
+    let v = serde_json::from_str(&rede::texto_curto(pedido, PRAZO)?)
+        .map_err(|_| falha("o addon respondeu algo que não dá para ler"))?;
+    let fontes = do_canal(&v, altura);
+    let trancar = || ULTIMA.lock().unwrap_or_else(|e| e.into_inner());
+    let pular = match &*trancar() {
+        Some((u, i, quando)) if u == url && quando.elapsed() < DE_NOVO => i + 1,
+        _ => 0,
+    };
+    let mut erro = falha("o addon não tem este canal agora");
+    for passo in 0..fontes.len() {
+        let i = (pular + passo) % fontes.len();
+        match abrir(&fontes[i]) {
+            Ok(t) => {
+                *trancar() = Some((url.into(), i, Instant::now()));
+                return Ok(t);
+            }
+            Err(e) => erro = e,
+        }
+    }
+    Err(erro)
+}
+
+/// Os endereços de um canal, do melhor ao pior. Torrents não servem para o que é ao vivo.
+fn do_canal(v: &Value, altura: u32) -> Vec<Fonte> {
+    let lista = [&v["streams"], &v["meta"]["streams"], &v["meta"]["videos"][0]["streams"]];
+    let Some(lista) = lista.into_iter().find(|l| l.as_array().is_some_and(|a| !a.is_empty())) else {
+        return Vec::new();
+    };
+    let r = Addon::default().das_fontes(&serde_json::json!({ "streams": lista }), None);
+    let mut fontes: Vec<Fonte> = r.fontes.into_iter().filter(|f| !eh_torrent(&f.url)).collect();
+    // Sem qualidade anunciada, fica a ordem do addon.
+    fontes.sort_by_key(|f| {
+        let a = i64::from(f.altura.unwrap_or(0));
+        let acima = a > i64::from(altura);
+        (acima, if acima { a } else { -a })
+    });
+    fontes
 }
 
 /// De `tt123:1:2`, a temporada e o episódio.
@@ -620,6 +819,59 @@ mod testes {
         r[2].altura = Some(1080);
         assert_eq!(ordem(&r), ["https://v", "https://l", "magnet:?x", "magnet:?x"]);
         assert_eq!(episodio("tt1234567"), None);
+    }
+
+    #[test]
+    fn canais_do_catalogo() {
+        let v = json!({"id": "x", "name": "Tevê", "types": ["tv"], "resources": ["catalog", "stream"],
+            "idPrefixes": ["tv:"], "catalogs": [
+                {"type": "tv", "id": "todos", "extra": [{"name": "skip"}, {"name": "search"}]},
+                {"type": "tv", "id": "busca", "extra": [{"name": "search", "isRequired": true}]},
+                {"type": "tv", "id": "porgenero", "extra": [{"name": "genre", "isRequired": true, "options": ["A B"]}]},
+                {"type": "movie", "id": "filmes"}]});
+        let a = do_manifesto("https://ex.com/manifest.json?k=1".into(), &v).unwrap();
+        assert_eq!(a.oferece(), ["Canais"]);
+        assert_eq!(a.catalogos.len(), 2);
+        let pedidos = std::cell::RefCell::new(Vec::new());
+        let canais = a
+            .canais(false, |u| {
+                pedidos.borrow_mut().push(u.to_string());
+                Ok(match u {
+                    "https://ex.com/catalog/tv/todos.json?k=1" => json!({"metas": [
+                        {"id": "tv:1", "name": "Um", "logo": "https://ex.com/1.png"},
+                        {"id": "tv:2", "name": "Dois", "poster": "file:///c"},
+                        {"id": "outro:3", "name": "De outro addon"},
+                        {"id": "tv:4", "name": "XXX", "genres": ["Adulto"]}]}),
+                    "https://ex.com/catalog/tv/todos/skip=4.json?k=1" => {
+                        json!({"metas": [{"id": "tv:1", "name": "Um"}]})
+                    }
+                    "https://ex.com/catalog/tv/porgenero/genre=A%20B.json?k=1" => {
+                        json!({"metas": [{"id": "tv:5", "name": "Cinco"}]})
+                    }
+                    _ => panic!("{u}"),
+                }
+                .to_string())
+            })
+            .unwrap();
+        assert_eq!(pedidos.borrow().len(), 3);
+        let nomes: Vec<_> = canais.iter().map(|c| (c.nome.as_str(), c.logo.is_some())).collect();
+        assert_eq!(nomes, [("Um", true), ("Dois", false), ("Cinco", false)]);
+        assert_eq!(canais[0].categoria, "Tevê");
+        assert_eq!(
+            canais[0].fontes[0].url,
+            "addon:https://ex.com/stream/tv/tv%3A1.json?k=1"
+        );
+
+        let f = do_canal(
+            &json!({"streams": [{"url": "https://v/480.m3u8", "name": "480p"}, {"url": "https://v/4k.m3u8", "name": "4K"},
+                {"url": "https://v/hd.m3u8", "name": "1080p"}, {"infoHash": "08ada5a7a6183aae1e09d831df6748d566095a10"},
+                {"externalUrl": "https://site"}]}),
+            1080,
+        );
+        let f: Vec<_> = f.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(f, ["https://v/hd.m3u8", "https://v/480.m3u8", "https://v/4k.m3u8"]);
+        let dentro = json!({"meta": {"videos": [{"streams": [{"url": "https://v/a.m3u8"}]}]}});
+        assert_eq!(do_canal(&dentro, 1080).len(), 1);
     }
 
     #[test]

@@ -379,7 +379,7 @@ impl Janela {
                 .enumerate()
                 .map(|(i, l)| self.uma_lista(i, l, &c, e)),
         );
-        if !self.dados.listas.is_empty() {
+        if self.tem_lista() {
             let situacao = if self.carregando {
                 "Carregando…".to_string()
             } else {

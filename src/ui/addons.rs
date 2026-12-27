@@ -319,34 +319,57 @@ impl Janela {
         context.spawn_background(move |_| Message::AddonLido(addons::ler(&link).map_err(|e| e.to_string())));
     }
 
-    pub(super) fn addon_lido(&mut self, r: std::result::Result<Addon, String>) {
+    pub(super) fn addon_lido(&mut self, r: std::result::Result<Addon, String>, context: &ComponentContext<Self>) {
         self.addons.lendo = false;
         match r {
             Ok(a) => {
                 self.addons.link.clear();
                 self.addons.esquecer();
                 self.recado(format!("“{}” adicionado aos addons.", a.nome));
+                let canais = a.tem_canais();
                 self.mudar_dados(|d| match d.addons.iter_mut().find(|x| x.url == a.url) {
                     Some(x) => *x = a,
                     None => d.addons.push(a),
                 });
+                if canais {
+                    self.carregar(context);
+                }
             }
             Err(e) => self.addons.erro = Some(format!("Não deu certo: {e}.")),
         }
     }
 
-    pub(super) fn ligar_addon(&mut self, i: usize, sim: bool) {
+    pub(super) fn ligar_addon(&mut self, i: usize, sim: bool, context: &ComponentContext<Self>) {
         if self.dados.addons.get(i).is_some_and(|a| a.ligado != sim) {
             self.addons.esquecer();
             self.mudar_dados(|d| d.addons[i].ligado = sim);
+            self.refazer_canais(&self.dados.addons[i].clone(), context);
         }
     }
 
-    pub(super) fn remover_addon(&mut self, i: usize) {
-        if i < self.dados.addons.len() {
+    pub(super) fn remover_addon(&mut self, i: usize, context: &ComponentContext<Self>) {
+        if let Some(a) = self.dados.addons.get(i).cloned() {
             self.addons.esquecer();
             self.mudar_dados(|d| _ = d.addons.remove(i));
+            self.refazer_canais(&a, context);
         }
+    }
+
+    /// Tira na hora os canais do addon; se ele continuar ligado, voltam com os outros.
+    fn refazer_canais(&mut self, a: &Addon, context: &ComponentContext<Self>) {
+        if !a.tem_canais() {
+            return;
+        }
+        for c in Rc::make_mut(&mut self.canais) {
+            c.fontes.retain(|f| f.addon.as_ref() != Some(&a.nome));
+        }
+        Rc::make_mut(&mut self.canais).retain(|c| !c.fontes.is_empty());
+        self.carregar(context);
+    }
+
+    /// Há uma lista, ou um addon que faz o papel de uma.
+    pub(super) fn tem_lista(&self) -> bool {
+        !self.dados.listas.is_empty() || self.dados.addons.iter().any(|a| a.ligado && a.tem_canais())
     }
 
     pub(super) fn ajustes_dos_addons(&self, c: &Cores, e: &Enviar) -> Vec<KeyedView> {
@@ -361,7 +384,7 @@ impl Janela {
             (_, true) => "Conferindo o addon…",
             (Some(e), _) => e,
             _ => {
-                "Cole o link que termina em manifest.json. Só adicione addons em que você confia: cada um recebe o código dos filmes e séries que você abre, e o que ele entrega é responsabilidade de quem o mantém."
+                "Cole o link que termina em manifest.json. Só adicione addons em que você confia: cada um recebe o código dos filmes, séries e canais que você abre, e o que ele entrega é responsabilidade de quem o mantém."
             }
         };
         v.push(keyed(

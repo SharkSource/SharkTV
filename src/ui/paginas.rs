@@ -240,7 +240,7 @@ impl Janela {
             return carregando();
         }
         let c = cores(self.esquema);
-        if self.dados.listas.is_empty() {
+        if !self.tem_lista() {
             recado("Nenhuma lista", "Adicione uma lista em Ajustes para começar.", &c)
         } else {
             recado(
@@ -267,7 +267,7 @@ impl Janela {
     }
 
     fn inicio(&self, e: &Enviar) -> View {
-        if self.dados.listas.is_empty() {
+        if !self.tem_lista() {
             return rolagem(self.boas_vindas(e)).into();
         }
         let c = cores(self.esquema);

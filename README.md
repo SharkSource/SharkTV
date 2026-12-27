@@ -41,6 +41,8 @@ tudo no próprio visual:
 - **Torrents**: tocam enquanto baixam, sem outro programa. Um torrent só começa sozinho quando não há link
   direto com qualidade parecida, e o app pergunta antes do primeiro. O envio é limitado e para quando o vídeo
   fecha; o arquivo temporário, de até 10 GB (ou o limite que você escolher), é apagado.
+- **Canais ao vivo**: os que você já tem ganham mais uma fonte; os outros entram em *Ao vivo*, em uma categoria
+  com o nome do addon. O endereço é pedido ao addon na hora de tocar ou gravar.
 - **Legendas**: aparecem no menu de legendas, com o português na frente, e só ligam quando você escolhe.
 
 Links do YouTube e os que só abrem em um site são ignorados, e os catálogos de filmes e séries dos addons
@@ -62,7 +64,7 @@ não são usados. O vídeo espera no máximo cinco segundos pelos addons; o que 
 - **Para você**: títulos das suas listas parecidos com o que você assistiu.
 - **Continuar assistindo**, favoritos e episódios vistos. Versões repetidas do mesmo título aparecem uma
   vez só, com as fontes somadas.
-- **Addons do Stremio** para vídeos, inclusive por torrent, e legendas.
+- **Addons do Stremio** para vídeos, inclusive por torrent, canais ao vivo e legendas.
 - **Player**: vídeo em qualquer resolução que a placa de vídeo decodifique, até 8K, legendas com tamanho e cor, velocidade de 0,5x a 2x,
   troca de áudio e de fonte, preencher a tela e teclas de mídia do Windows. A fonte que funcionou é
   lembrada, e as que falham são puladas.

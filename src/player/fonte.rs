@@ -5,6 +5,7 @@ use super::mkv::Mkv;
 use super::mp4::Mp4;
 use super::ts::Ts;
 use super::{Continuo, Demux, Pacote, Trilha, es};
+use crate::addons;
 use crate::formato::Fonte;
 use crate::rede::{self, Arquivo, falha};
 use std::io::{self, Read};
@@ -12,6 +13,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub fn abrir(fonte: &Fonte, altura_maxima: u32) -> io::Result<Box<dyn Demux>> {
+    if addons::falta_perguntar(&fonte.url) {
+        return addons::abrir_canal(&fonte.url, altura_maxima, |f| abrir_direto(f, altura_maxima));
+    }
+    abrir_direto(fonte, altura_maxima)
+}
+
+fn abrir_direto(fonte: &Fonte, altura_maxima: u32) -> io::Result<Box<dyn Demux>> {
     let mut a = rede::abrir(fonte, None)?;
     let mut inicio = vec![0; 8192];
     let mut n = 0;

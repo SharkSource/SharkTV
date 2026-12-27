@@ -51,7 +51,6 @@ pub struct Canal {
     pub fontes: Vec<Fonte>,
 }
 
-/// Tira o acento de uma letra, sempre um caractere para um caractere.
 /// Qualidade comum (1080, 2160…) de uma imagem de qualquer formato. Vale a largura ou a altura, porque
 /// filmes largos vêm sem as faixas pretas; uma medida fora do padrão conta como a comum logo abaixo.
 pub fn qualidade(l: u32, a: u32) -> u32 {
@@ -65,6 +64,7 @@ pub fn qualidade(l: u32, a: u32) -> u32 {
         .unwrap_or(n)
 }
 
+/// Tira o acento de uma letra, sempre um caractere para um caractere.
 pub fn sem_acento(c: char) -> char {
     match c {
         'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
