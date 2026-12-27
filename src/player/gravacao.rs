@@ -2,9 +2,12 @@
 
 use super::antena::{espaco_livre, sintonizar};
 use super::gravador::Gravador;
-use super::{SEGUNDO, Tempo};
+use super::{DEFEITO, SEGUNDO, Tempo};
 use crate::formato::Fonte;
+use crate::rede::falha;
+use crate::trancar;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -67,7 +70,9 @@ impl Gravacao {
         let r = thread::Builder::new().name("gravacao".into()).spawn(move || {
             // SAFETY: só pede ao Windows para não suspender enquanto esta thread grava.
             unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
-            let erro = e.gravar(&g).err().map(|x| x.to_string());
+            // Se a leitura quebrar, a gravação ainda termina, com o motivo.
+            let r = catch_unwind(AssertUnwindSafe(|| e.gravar(&g))).unwrap_or_else(|_| Err(falha(DEFEITO)));
+            let erro = r.err().map(|x| x.to_string());
             let mut s = e.trancar();
             s.erro = erro;
             s.terminou = true;
@@ -98,7 +103,7 @@ impl Gravacao {
     }
 
     fn trancar(&self) -> MutexGuard<'_, Situacao> {
-        self.situacao.lock().unwrap_or_else(|e| e.into_inner())
+        trancar(&self.situacao)
     }
 
     fn chega(&self) -> bool {
@@ -115,7 +120,11 @@ impl Gravacao {
         // Cada fonte tem a própria contagem de tempo; no arquivo, uma emenda na outra.
         let mut ultimo: Option<Tempo> = None;
         let mut chegou = Instant::now();
-        let mut motivo = String::from("nenhum endereço para gravar");
+        let mut motivo = String::from(if g.fontes.is_empty() {
+            "nenhum endereço para gravar"
+        } else {
+            "parou antes de chegar a imagem"
+        });
         let mut desde = g.desde;
         let mut conferiu = Instant::now();
         for volta in 0.. {
@@ -124,7 +133,7 @@ impl Gravacao {
             }
             if chegou.elapsed() > PACIENCIA {
                 saida.terminar()?;
-                return Err(crate::rede::falha(motivo));
+                return Err(falha(motivo));
             }
             let fonte = &g.fontes[(g.primeira + volta) % g.fontes.len()];
             let aberta = sintonizar(fonte, g.altura_maxima, 0, false, Arc::clone(&self.parar));
@@ -147,11 +156,7 @@ impl Gravacao {
             while !self.chega() {
                 let mut p = match d.proximo() {
                     Ok(Some(p)) => p,
-                    Ok(None) if com_fim => {
-                        saida.terminar()?;
-                        self.anotar(&saida);
-                        return Ok(());
-                    }
+                    Ok(None) if com_fim => return self.fechar(saida, &motivo),
                     Ok(None) => {
                         motivo = "o canal parou de transmitir".into();
                         break;
@@ -164,13 +169,18 @@ impl Gravacao {
                 chegou = Instant::now();
                 p.pts += *desloca.get_or_insert_with(|| ultimo.map_or(0, |u| u + SEGUNDO / 25 - p.pts));
                 ultimo = ultimo.max(Some(p.pts));
-                saida.receber(&p)?;
+                if let Err(e) = saida.receber(&p) {
+                    // Disco cheio, por exemplo: o que já foi gravado ainda serve.
+                    _ = saida.terminar();
+                    self.anotar(&saida);
+                    return Err(e);
+                }
                 if conferiu.elapsed() > Duration::from_secs(1) || self.trancar().espera {
                     conferiu = Instant::now();
                     self.anotar(&saida);
                     if espaco_livre(&pasta) < SOBRA {
                         saida.terminar()?;
-                        return Err(crate::rede::falha("o disco está quase cheio"));
+                        return Err(falha("o disco está quase cheio"));
                     }
                 }
             }
@@ -179,10 +189,15 @@ impl Gravacao {
                 self.dormir(Duration::from_secs(1));
             }
         }
+        self.fechar(saida, &motivo)
+    }
+
+    /// `motivo` é o que se diz quando não sobrou arquivo nenhum.
+    fn fechar(&self, mut saida: Gravador, motivo: &str) -> io::Result<()> {
         saida.terminar()?;
         self.anotar(&saida);
         if saida.caminho.is_none() {
-            return Err(crate::rede::falha(motivo));
+            return Err(falha(motivo));
         }
         Ok(())
     }

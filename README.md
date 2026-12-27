@@ -129,6 +129,8 @@ Uma tag `vX.Y.Z` igual à versão do `Cargo.toml` gera e publica a versão.
   [correções](vendor/oxideav-ac3/MUDANCAS.md). Dolby é marca da Dolby Laboratories, sem vínculo com o SharkTV.
 - Som DTS: [oxideav-dts](https://crates.io/crates/oxideav-dts), sob a licença MIT; TrueHD:
   [truehd](https://crates.io/crates/truehd), sob a Apache 2.0. DTS é marca da DTS, Inc., sem vínculo com o SharkTV.
+- MKV e WebM: [matroska-demuxer](https://crates.io/crates/matroska-demuxer), sob as licenças MIT, Apache 2.0 e
+  Zlib, com [correções](vendor/matroska-demuxer/MUDANCAS.md) contra arquivos com defeito.
 - `tests/dados` tem arquivos de teste do Saimo TV, sob a licença MIT que os acompanha. O SharkTV não
   tem vínculo com o Saimo TV.
 

@@ -42,6 +42,7 @@ fn main() {
     p.com_legenda(ligado("LEGENDA"));
     p.preencher(ligado("PREENCHER"));
     let mut texto = String::new();
+    let mut aviso = String::new();
     let inicio = Instant::now();
     p.tocar(Pedido {
         fontes: vec![Fonte::nova(url)],
@@ -65,6 +66,10 @@ fn main() {
                 e.posicao as f64 / 1e7,
                 e.erro
             );
+        }
+        if e.aviso != aviso {
+            aviso = e.aviso.clone();
+            println!("{:6.2}s aviso {aviso:?}", inicio.elapsed().as_secs_f32());
         }
         if e.texto != texto {
             texto = e.texto.clone();

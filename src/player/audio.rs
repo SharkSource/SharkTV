@@ -1,4 +1,8 @@
 //! Saída de som pelo WASAPI compartilhado.
+//!
+//! Os blocos `unsafe` são chamadas a objetos COM do Windows, que o próprio Rust segura enquanto são
+//! usados: os ponteiros passados apontam para variáveis locais, vivas até a chamada voltar. O que
+//! foge disto está explicado no lugar.
 
 use super::{SEGUNDO, Tempo};
 use std::time::{Duration, Instant};
@@ -143,6 +147,7 @@ impl Placa {
             let marca = if dados.is_empty() {
                 AUDCLNT_BUFFERFLAGS_SILENT.0 as u32
             } else {
+                // SAFETY: `GetBuffer` deu lugar para `n` quadros de `canais` números, no máximo `dados`.
                 std::ptr::copy_nonoverlapping(dados.as_ptr(), p.cast(), n * canais);
                 0
             };

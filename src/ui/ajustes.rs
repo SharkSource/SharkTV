@@ -214,7 +214,7 @@ impl Janela {
             ))
     }
 
-    fn uma_lista(&self, i: usize, l: &Lista, c: &Cores, e: &Enviar) -> KeyedView {
+    fn uma_lista(i: usize, l: &Lista, c: &Cores, e: &Enviar) -> KeyedView {
         let (nome, detalhe) = match l {
             Lista::Saimo { canais, filmes } => (
                 "Lista do Saimo TV".to_string(),
@@ -369,7 +369,7 @@ impl Janela {
                 .listas
                 .iter()
                 .enumerate()
-                .map(|(i, l)| self.uma_lista(i, l, &c, e)),
+                .map(|(i, l)| Self::uma_lista(i, l, &c, e)),
         );
         if !self.dados.listas.is_empty() {
             let situacao = if self.carregando {

@@ -23,7 +23,7 @@ impl Conta {
                 .map(decodificar)
         };
         Some(Self {
-            servidor: servidor.to_string(),
+            servidor: servidor.trim_end_matches('/').to_string(),
             usuario: pega("username")?,
             senha: pega("password")?,
         })
@@ -32,7 +32,7 @@ impl Conta {
     pub fn link(&self) -> String {
         format!(
             "{}/get.php?username={}&password={}&type=m3u_plus&output=ts",
-            self.servidor.trim_end_matches('/'),
+            self.servidor,
             codificar(&self.usuario),
             codificar(&self.senha)
         )
@@ -57,9 +57,14 @@ impl Conta {
     }
 
     pub fn filme(&self, id: &str, extensao: &str) -> Vec<Versao> {
+        self.assistir("movie", id, extensao)
+    }
+
+    fn assistir(&self, pasta: &str, id: &str, extensao: &str) -> Vec<Versao> {
+        let extensao = if extensao.is_empty() { "mp4" } else { extensao };
         vec![Versao {
             nome: "Assistir",
-            fontes: vec![Fonte::nova(self.arquivo("movie", id, extensao))],
+            fontes: vec![Fonte::nova(self.arquivo(pasta, id, extensao))],
         }]
     }
 
@@ -95,10 +100,7 @@ impl Conta {
                 temporada: e.season.parse().unwrap_or(1),
                 numero: e.episode_num.parse().unwrap_or(0),
                 nome: e.title,
-                versoes: vec![Versao {
-                    nome: "Assistir",
-                    fontes: vec![Fonte::nova(self.arquivo("series", &e.id, &e.extensao))],
-                }],
+                versoes: self.assistir("series", &e.id, &e.extensao),
             })
             .collect();
         saida.sort_by_key(|e| (e.temporada, e.numero));
@@ -116,27 +118,52 @@ struct Ep {
     season: String,
     #[serde(default, deserialize_with = "solto")]
     title: String,
-    #[serde(default = "mp4", rename = "container_extension")]
+    #[serde(default, rename = "container_extension", deserialize_with = "solto")]
     extensao: String,
-}
-
-fn mp4() -> String {
-    "mp4".into()
 }
 
 /// Item de `get_live_streams`, `get_vod_streams` ou `get_series`.
 #[derive(Deserialize)]
+#[serde(from = "Cru")]
 pub struct Item {
-    #[serde(default, alias = "stream_id", alias = "series_id", deserialize_with = "solto")]
     pub id: String,
-    #[serde(default, rename = "name", deserialize_with = "solto")]
     pub nome: String,
-    #[serde(default, alias = "stream_icon", alias = "cover", deserialize_with = "solto")]
     pub logo: String,
-    #[serde(default, rename = "category_id", deserialize_with = "solto")]
     pub categoria: String,
-    #[serde(default, rename = "container_extension", deserialize_with = "solto")]
     pub extensao: String,
+}
+
+/// O número e a capa mudam de nome conforme a lista, e alguns servidores mandam os dois.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Cru {
+    #[serde(deserialize_with = "solto")]
+    stream_id: String,
+    #[serde(deserialize_with = "solto")]
+    series_id: String,
+    #[serde(deserialize_with = "solto")]
+    name: String,
+    #[serde(deserialize_with = "solto")]
+    stream_icon: String,
+    #[serde(deserialize_with = "solto")]
+    cover: String,
+    #[serde(deserialize_with = "solto")]
+    category_id: String,
+    #[serde(deserialize_with = "solto")]
+    container_extension: String,
+}
+
+impl From<Cru> for Item {
+    fn from(c: Cru) -> Self {
+        let primeiro = |a: String, b: String| if a.is_empty() { b } else { a };
+        Self {
+            id: primeiro(c.series_id, c.stream_id),
+            nome: c.name,
+            logo: primeiro(c.stream_icon, c.cover),
+            categoria: c.category_id,
+            extensao: c.container_extension,
+        }
+    }
 }
 
 pub fn ler_categorias(texto: &str) -> HashMap<String, String> {
@@ -243,5 +270,18 @@ mod testes {
             .unwrap();
         assert_eq!((e[0].temporada, e[0].numero, e[1].temporada), (1, 3, 2));
         assert!(e[1].versoes[0].fontes[0].url.ends_with("/9.mkv"));
+        // Um campo nulo não esvazia a série.
+        let e = c
+            .episodios(r#"{"episodes":{"1":[{"id":8,"container_extension":null}]}}"#)
+            .unwrap();
+        assert!(e[0].versoes[0].fontes[0].url.ends_with("/8.mp4"));
+        // Os dois nomes do mesmo campo não derrubam a lista.
+        let i: Vec<Item> = serde_json::from_str(
+            r#"[{"series_id":5,"stream_id":null,"name":"S","cover":"http://c","stream_icon":""}]"#,
+        )
+        .unwrap();
+        assert_eq!((i[0].id.as_str(), i[0].logo.as_str()), ("5", "http://c"));
+        let barra = Conta::do_link("http://s.com//get.php?username=a&password=b").unwrap();
+        assert_eq!(barra.servidor, "http://s.com");
     }
 }

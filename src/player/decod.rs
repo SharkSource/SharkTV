@@ -1,4 +1,8 @@
 //! Decodificadores do Windows (Media Foundation), chamados direto pelo Rust.
+//!
+//! Os blocos `unsafe` são chamadas a objetos COM do Windows, que o próprio Rust segura enquanto são
+//! usados: os ponteiros passados apontam para variáveis locais, vivas até a chamada voltar. O que
+//! foge disto está explicado no lugar.
 
 use super::cinema::{Dts, TrueHd};
 use super::dolby::Dolby;
@@ -30,6 +34,7 @@ fn criar(categoria: GUID, tipo: GUID, sub: GUID) -> Result<IMFTransform> {
         guidSubtype: sub,
     };
     let (mut lista, mut n) = (std::ptr::null_mut(), 0);
+    // SAFETY: a lista tem `n` itens; cada um é lido uma vez, e a memória dela é devolvida no fim.
     unsafe {
         MFTEnumEx(
             categoria,
@@ -59,6 +64,9 @@ struct Mft {
     fornece: bool,
     tamanho_saida: u32,
 }
+
+/// Trocas de formato seguidas, sem nenhum dado no meio, antes de desistir.
+const MUDANCAS: usize = 16;
 
 enum Saida {
     Amostra(IMFSample),
@@ -91,9 +99,13 @@ impl Mft {
     /// `false` quando ainda há saída para retirar antes.
     fn enviar(&self, p: &Pacote) -> Result<bool> {
         unsafe {
+            if p.dados.is_empty() {
+                return Ok(true);
+            }
             let b = MFCreateMemoryBuffer(p.dados.len() as u32)?;
             let mut destino = std::ptr::null_mut();
             b.Lock(&mut destino, None, None)?;
+            // SAFETY: o buffer foi criado com este tamanho.
             std::ptr::copy_nonoverlapping(p.dados.as_ptr(), destino, p.dados.len());
             b.Unlock()?;
             b.SetCurrentLength(p.dados.len() as u32)?;
@@ -126,6 +138,7 @@ impl Mft {
             let mut estado = 0;
             let r = self.t.ProcessOutput(0, &mut s, &mut estado);
             let [mut s] = s;
+            // SAFETY: cada campo é retirado uma vez só, e `s` não é mais usado.
             let amostra = ManuallyDrop::take(&mut s.pSample);
             ManuallyDrop::drop(&mut s.pEvents);
             match r {
@@ -142,7 +155,6 @@ pub struct Video {
     mft: Mft,
     tela: Arc<Tela>,
     formato: Formato,
-    /// Tamanho informado pela lista ou pelo contêiner, usado até o vídeo dizer o seu.
     pub trilha: Arc<Trilha>,
 }
 
@@ -228,13 +240,14 @@ impl Video {
 
     /// `None`: precisa de mais dados.
     pub fn receber(&mut self) -> Result<Option<Quadro>> {
-        loop {
+        for _ in 0..MUDANCAS {
             match self.mft.receber()? {
                 Saida::Faltam => return Ok(None),
                 Saida::Mudou => self.combinar_saida()?,
                 Saida::Amostra(a) => return self.quadro(a).map(Some),
             }
         }
+        Err(Error::from(MF_E_TRANSFORM_STREAM_CHANGE))
     }
 
     pub fn limpar(&self) {
@@ -260,6 +273,7 @@ impl Video {
             let (textura, indice, amostra) = if let Ok(d) = b.cast::<IMFDXGIBuffer>() {
                 let mut bruto = std::ptr::null_mut();
                 d.GetResource(&ID3D11Texture2D::IID, &mut bruto)?;
+                // SAFETY: a chamada acima deu certo e entregou uma referência só para nós.
                 (ID3D11Texture2D::from_raw(bruto), d.GetSubresourceIndex()?, Some(a))
             } else {
                 (self.enviar_para_gpu(&b)?, 0, None)
@@ -299,14 +313,23 @@ impl Video {
             if let Ok(d) = b.cast::<IMF2DBuffer>() {
                 let (mut inicio, mut passo) = (std::ptr::null_mut(), 0);
                 d.Lock2D(&mut inicio, &mut passo)?;
-                g.contexto.UpdateSubresource(&t, 0, None, inicio as _, passo as u32, 0);
+                if passo > 0 {
+                    g.contexto.UpdateSubresource(&t, 0, None, inicio as _, passo as u32, 0);
+                }
                 d.Unlock2D()?;
             } else {
-                let mut inicio = std::ptr::null_mut();
-                b.Lock(&mut inicio, None, None)?;
+                let (mut inicio, mut n) = (std::ptr::null_mut(), 0);
+                b.Lock(&mut inicio, None, Some(&mut n))?;
                 let passo = self.formato.largura * if self.formato.dxgi == DXGI_FORMAT_P010 { 2 } else { 1 };
-                g.contexto.UpdateSubresource(&t, 0, None, inicio as _, passo, 0);
+                // Luz em todas as linhas e cor na metade delas.
+                let cabe = u64::from(n) >= u64::from(passo) * u64::from(self.formato.altura) * 3 / 2;
+                if cabe {
+                    g.contexto.UpdateSubresource(&t, 0, None, inicio as _, passo, 0);
+                }
                 b.Unlock()?;
+                if !cabe {
+                    return Err(Error::from(MF_E_BUFFERTOOSMALL));
+                }
             }
             Ok(t)
         }
@@ -527,10 +550,17 @@ impl DoWindows {
             self.limpar();
             return Ok(());
         }
+        let mut mudancas = 0;
         loop {
             match self.mft.receber()? {
                 Saida::Faltam => break,
-                Saida::Mudou => self.combinar_saida()?,
+                Saida::Mudou if mudancas == MUDANCAS => return Err(Error::from(MF_E_TRANSFORM_STREAM_CHANGE)),
+                Saida::Mudou => {
+                    mudancas += 1;
+                    self.combinar_saida()?;
+                }
+                // SAFETY: o ponteiro e o tamanho vêm de `Lock` e só são usados antes do `Unlock`; a
+                // memória do Media Foundation é alinhada para os dois tipos.
                 Saida::Amostra(a) => unsafe {
                     if som.dados.is_empty()
                         && let Ok(t) = a.GetSampleTime()
@@ -541,7 +571,11 @@ impl DoWindows {
                     let b = a.ConvertToContiguousBuffer()?;
                     let (mut inicio, mut n) = (std::ptr::null_mut(), 0);
                     b.Lock(&mut inicio, None, Some(&mut n))?;
-                    let n = n as usize;
+                    let n = if inicio.is_null() { 0 } else { n as usize };
+                    if n == 0 {
+                        b.Unlock()?;
+                        continue;
+                    }
                     if self.flutuante {
                         som.dados
                             .extend(std::slice::from_raw_parts(inicio as *const f32, n / 4));

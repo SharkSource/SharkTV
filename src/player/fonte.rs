@@ -59,13 +59,14 @@ pub fn abrir(fonte: &Fonte, altura_maxima: u32) -> io::Result<Box<dyn Demux>> {
             corpo,
             ts: Ts::default(),
             tempo: Continuo::default(),
-            ao_vivo: a.tamanho.is_none(),
+            tamanho: a.tamanho,
+            lidos: 0,
             quedas: 0,
             bloco: vec![0; 64 * 1024],
         }));
     }
     if let Some(c) = es::detectar(&inicio) {
-        return Ok(Box::new(es::Es::novo(corpo, c)));
+        return Ok(Box::new(es::Es::novo(corpo, c, a.tamanho.is_none())));
     }
     let pagina = texto.first() == Some(&b'<') || texto.first() == Some(&b'{');
     Err(falha(match (n, pagina) {
@@ -75,15 +76,33 @@ pub fn abrir(fonte: &Fonte, altura_maxima: u32) -> io::Result<Box<dyn Demux>> {
     }))
 }
 
-/// Canal em TS contínuo, reaberto quando a conexão cai.
+/// TS contínuo, reaberto quando a conexão cai: um canal volta no ponto ao vivo; um arquivo, de onde parou.
 struct FonteTs {
     fonte: Fonte,
     corpo: Box<dyn Read + Send>,
     ts: Ts,
     tempo: Continuo,
-    ao_vivo: bool,
+    /// Só os arquivos têm.
+    tamanho: Option<u64>,
+    lidos: u64,
     quedas: u32,
     bloco: Vec<u8>,
+}
+
+impl FonteTs {
+    fn reabrir(&mut self) -> io::Result<()> {
+        let de = self.tamanho.map(|_| (self.lidos, None));
+        let a = rede::abrir(&self.fonte, de)?;
+        self.corpo = a.corpo;
+        if de.is_none() {
+            self.ts.limpar();
+            self.tempo.descontinuidade(true, true);
+        } else if !a.parcial {
+            // Servidor que manda tudo de novo: o que já veio é descartado.
+            io::copy(&mut (&mut self.corpo).take(self.lidos), &mut io::sink())?;
+        }
+        Ok(())
+    }
 }
 
 impl Demux for FonteTs {
@@ -99,9 +118,10 @@ impl Demux for FonteTs {
             match self.corpo.read(&mut self.bloco) {
                 Ok(n) if n > 0 => {
                     self.quedas = 0;
+                    self.lidos += n as u64;
                     self.ts.receber(&self.bloco[..n], &mut self.tempo);
                 }
-                Ok(_) if !self.ao_vivo => {
+                Ok(_) if self.tamanho.is_some_and(|t| self.lidos >= t) => {
                     self.ts.terminar(&mut self.tempo);
                     return Ok(self.ts.saida.pop_front());
                 }
@@ -111,11 +131,8 @@ impl Demux for FonteTs {
                         return Err(caiu.err().unwrap_or_else(|| falha("o canal parou de transmitir")));
                     }
                     std::thread::sleep(Duration::from_millis(300 * u64::from(self.quedas.min(7))));
-                    if let Ok(a) = rede::abrir(&self.fonte, None) {
-                        self.corpo = a.corpo;
-                        self.ts.limpar();
-                        self.tempo.descontinuidade(true, true);
-                    }
+                    // Sem conseguir, a leitura falha de novo e conta como outra queda.
+                    _ = self.reabrir();
                 }
             }
         }

@@ -68,6 +68,9 @@ pub fn sem_acento(c: char) -> char {
 
 /// Minúscula sem acento, preservando a quantidade de caracteres.
 pub fn dobrar(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
     let mut minusculas = c.to_lowercase();
     match (minusculas.next(), minusculas.next()) {
         (Some(m), None) => sem_acento(m),
@@ -78,15 +81,16 @@ pub fn dobrar(c: char) -> char {
 /// Nome normalizado do formato Saimo: minúsculas, sem acento, só letras e números.
 pub fn normalizar(texto: &str) -> String {
     let mut saida = String::with_capacity(texto.len());
+    let mut espaco = false;
     for c in texto.chars().map(dobrar) {
         if c.is_alphanumeric() {
+            if std::mem::take(&mut espaco) {
+                saida.push(' ');
+            }
             saida.push(c);
-        } else if !saida.is_empty() && !saida.ends_with(' ') {
-            saida.push(' ');
+        } else {
+            espaco = !saida.is_empty();
         }
-    }
-    if saida.ends_with(' ') {
-        saida.pop();
     }
     saida
 }

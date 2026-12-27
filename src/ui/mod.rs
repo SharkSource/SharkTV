@@ -246,6 +246,8 @@ pub enum Message {
     Tique,
     Guardar,
     Pular,
+    /// O volume parou de mudar.
+    Volume,
     /// O número é o do vídeo que pediu; se ele já mudou, a resposta não serve.
     Trechos(u32, Vec<Trecho>),
     Fronteira,
@@ -501,6 +503,8 @@ pub struct Janela {
 
     midia: Option<Midia>,
     player: Option<Tocador>,
+    /// O volume mudou e ainda não foi guardado.
+    volume_novo: Option<ComponentTimer>,
     pedidos: u32,
 
     janela: isize,
@@ -578,6 +582,7 @@ impl Component for Janela {
             proxima_consulta: Instant::now(),
             midia: None,
             player: None,
+            volume_novo: None,
             pedidos: 0,
             janela: 0,
             largura: TAMANHO.0,
@@ -598,6 +603,9 @@ impl Component for Janela {
         j.carregar(context);
         context.spawn_background(|_| {
             atualizacao::limpar();
+            // Depois da carga, que marca as cópias ainda em uso.
+            std::thread::sleep(Duration::from_secs(120));
+            biblioteca::arrumar();
             Message::Nada
         });
         j.procurar_versao(false, context);
@@ -614,6 +622,7 @@ impl Component for Janela {
                 | Message::Tique
                 | Message::Guardar
                 | Message::Pular
+                | Message::Volume
                 | Message::Trechos(..)
                 | Message::Fronteira
                 | Message::Contagem
@@ -654,6 +663,7 @@ impl Component for Janela {
                 }
             }
             Message::Procurar => self.procurar(),
+            Message::Volume => self.guardar_volume(),
             Message::FocarBusca => _ = self.campo_busca.request_focus(),
             Message::Minuto => {
                 self._minuto = Some(context.set_timeout(MINUTO, Message::Minuto));
@@ -1275,6 +1285,16 @@ impl Janela {
     fn mudar_dados(&mut self, f: impl FnOnce(&mut Dados)) {
         f(Rc::make_mut(&mut self.dados));
         self.versao += 1;
+        self.salvar();
+    }
+
+    fn guardar_volume(&mut self) {
+        if self.volume_novo.take().is_some() {
+            self.salvar();
+        }
+    }
+
+    fn salvar(&mut self) {
         if let Err(e) = self.dados.salvar() {
             self.avisar(format!("Não foi possível guardar os seus dados: {e}."));
         }
@@ -1846,6 +1866,7 @@ impl Janela {
 impl Drop for Janela {
     fn drop(&mut self) {
         self.salvar_ponto();
+        self.guardar_volume();
         self.gravacoes.iter().for_each(|g| g.1.parar());
         self.gravacoes.iter().for_each(|g| g.1.esperar(Duration::from_secs(5)));
     }

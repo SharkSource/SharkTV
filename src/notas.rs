@@ -7,6 +7,7 @@
 use crate::dados;
 use crate::formato::normalizar;
 use crate::rede::{self, falha};
+use crate::trancar;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fs::{self, File};
@@ -205,8 +206,8 @@ fn colecao(codigo: u32, chave: &str) -> io::Result<(String, Vec<Obra>)> {
 fn consultar<T: Default + Serialize + DeserializeOwned>(caminho: &str, chave: &str) -> io::Result<T> {
     let guardado = format!("tmdb:{caminho}");
     let ler = |t: String| serde_json::from_str(&t).map_err(falha);
-    if let Some(t) = dados::ler_copia_nova(&guardado, VALIDADE_TMDB) {
-        return ler(t);
+    if let Some(r) = dados::ler_copia_nova(&guardado, VALIDADE_TMDB).and_then(|t| ler(t).ok()) {
+        return Ok(r);
     }
     match pedir(caminho, chave) {
         Ok(t) => {
@@ -397,7 +398,7 @@ fn pedir(caminho: &str, chave: &str) -> io::Result<String> {
     if chave.len() > 40 {
         rede::texto_com(&url, &[("Authorization", &format!("Bearer {chave}"))])
     } else {
-        rede::texto_com(&format!("{url}&api_key={chave}"), &[])
+        rede::texto_com(&format!("{url}&api_key={}", codificar(chave)), &[])
     }
 }
 
@@ -409,8 +410,8 @@ fn tmdb(codigo: u32, serie: bool, chave: &str) -> io::Result<Tmdb> {
     };
     let guardado = format!("tmdb3:{tipo}:{codigo}");
     let ler = |t: String| serde_json::from_str::<Tmdb>(&t).map_err(falha);
-    if let Some(t) = dados::ler_copia_nova(&guardado, VALIDADE_TMDB) {
-        return ler(t);
+    if let Some(r) = dados::ler_copia_nova(&guardado, VALIDADE_TMDB).and_then(|t| ler(t).ok()) {
+        return Ok(r);
     }
     let em = |lingua: &str, junto: &str| -> io::Result<Completo> {
         let t = pedir(
@@ -618,7 +619,7 @@ fn nota(imdb: &str) -> Option<(u8, u32)> {
     let id: u32 = imdb.strip_prefix("tt")?.parse().ok()?;
     let arquivo = caminho();
     {
-        let _um_por_vez = BAIXANDO.lock().unwrap_or_else(|e| e.into_inner());
+        let _um_por_vez = trancar(&BAIXANDO);
         let vence = fs::metadata(&arquivo)
             .and_then(|m| m.modified())
             .is_ok_and(|m| m.elapsed().is_ok_and(|e| e < VALIDADE));

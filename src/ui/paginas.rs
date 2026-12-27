@@ -1222,7 +1222,6 @@ impl Janela {
         let temporadas = d.temporadas();
         let nomes: Vec<String> = temporadas.iter().map(|t| format!("Temporada {t}")).collect();
         let i = temporadas.iter().position(|t| *t == d.temporada).unwrap_or(0);
-        let copia = temporadas.clone();
         let parou = self
             .dados
             .progresso(d.capa.tipo, &d.capa.nome)
@@ -1311,7 +1310,7 @@ impl Janela {
                     .spacing(8.0)
                     .children((
                         combo("Temporada", (184.0, 32.0), nomes, i, 10, e, move |i| {
-                            Acao::Temporada(copia[i])
+                            Acao::Temporada(temporadas[i])
                         }),
                         Button::new()
                             .height(32.0)

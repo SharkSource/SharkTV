@@ -2,13 +2,15 @@
 //! conexão: muitos provedores só aceitam uma por vez.
 
 use super::hls::ID_AUDIO;
-use super::{Demux, Pacote, SEGUNDO, Tempo, Trilha, fonte};
+use super::{DEFEITO, Demux, Pacote, SEGUNDO, Tempo, Trilha, fonte};
 use crate::formato::Fonte;
 use crate::rede::falha;
+use crate::trancar;
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Error};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
@@ -131,7 +133,7 @@ struct Abrindo(String);
 impl Abrindo {
     /// Um de cada vez no mesmo endereço, para o segundo aproveitar a conexão do primeiro.
     fn esperar(url: &str) -> Self {
-        let mut v = ABRINDO.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v = trancar(&ABRINDO.0);
         while v.iter().any(|u| u == url) {
             v = ABRINDO.1.wait(v).unwrap_or_else(|e| e.into_inner());
         }
@@ -142,11 +144,7 @@ impl Abrindo {
 
 impl Drop for Abrindo {
     fn drop(&mut self) {
-        ABRINDO
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|u| *u != self.0);
+        trancar(&ABRINDO.0).retain(|u| *u != self.0);
         ABRINDO.1.notify_all();
     }
 }
@@ -161,7 +159,7 @@ pub(super) fn sintonizar(
 ) -> io::Result<Box<dyn Demux>> {
     let _vez = Abrindo::esperar(&fonte.url);
     let aberta = {
-        let mut v = ANTENAS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v = trancar(&ANTENAS);
         v.retain(|a| a.1.strong_count() > 0);
         v.iter()
             .filter(|a| a.0 == fonte.url)
@@ -179,10 +177,7 @@ pub(super) fn sintonizar(
         return Ok(d);
     }
     let a = Antena::ligar(d, guardar);
-    ANTENAS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push((fonte.url.clone(), Arc::downgrade(&a)));
+    trancar(&ANTENAS).push((fonte.url.clone(), Arc::downgrade(&a)));
     Ok(Box::new(Leitor::novo(a, espectador, parar)))
 }
 
@@ -197,15 +192,25 @@ impl Antena {
             espectadores: AtomicU32::new(0),
         });
         let fraca = Arc::downgrade(&a);
-        _ = thread::Builder::new()
+        let r = thread::Builder::new()
             .name("antena".into())
-            .stack_size(512 * 1024)
-            .spawn(move || receber(&fraca, d));
+            .stack_size(super::PILHA)
+            .spawn(move || {
+                // Quem espera por esta thread precisa saber que ela não vem mais.
+                if catch_unwind(AssertUnwindSafe(|| receber(&fraca, d))).is_err()
+                    && let Some(a) = fraca.upgrade()
+                {
+                    a.terminar(Some(DEFEITO.into()));
+                }
+            });
+        if let Err(e) = r {
+            a.terminar(Some(e.to_string()));
+        }
         a
     }
 
     fn trancar(&self) -> MutexGuard<'_, Interno> {
-        self.interno.lock().unwrap_or_else(|e| e.into_inner())
+        trancar(&self.interno)
     }
 
     fn relogio(&self) -> Tempo {
@@ -614,6 +619,21 @@ mod testes {
         let (a, _) = canal(25 * SEGUNDO, 88, 100);
         let (inicio, _) = a.janela().unwrap();
         assert!((20 * SEGUNDO..=60 * SEGUNDO).contains(&inicio), "{inicio}");
+    }
+
+    #[test]
+    fn leitor_quebrado_vira_erro() {
+        struct Quebra;
+        impl Demux for Quebra {
+            fn trilhas(&self) -> Vec<Arc<Trilha>> {
+                Vec::new()
+            }
+            fn proximo(&mut self) -> io::Result<Option<Pacote>> {
+                panic!("de propósito")
+            }
+        }
+        let e = leitor(&Antena::ligar(Box::new(Quebra), 0)).proximo().err().unwrap();
+        assert_eq!(e.to_string(), DEFEITO);
     }
 
     #[test]

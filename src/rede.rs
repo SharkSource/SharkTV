@@ -10,7 +10,10 @@ use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body, ResponseExt};
 
-const AGENTE: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SharkTV/0.1";
+const AGENTE: &str = concat!(
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SharkTV/",
+    env!("CARGO_PKG_VERSION")
+);
 const LIMITE_TEXTO: u64 = 200 * 1024 * 1024;
 
 static CLIENTE: LazyLock<Agent> = LazyLock::new(|| {
@@ -166,7 +169,12 @@ fn em_texto(r: Response<Body>) -> io::Result<String> {
         .limit(LIMITE_TEXTO)
         .read_to_vec()
         .map_err(erro_http)?;
-    Ok(String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect()))
+    Ok(decifrar_letras(bytes))
+}
+
+/// UTF-8; as listas antigas, em Latin-1, também saem com os acentos certos.
+pub fn decifrar_letras(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect())
 }
 
 /// O texto do servidor, guardado em cópia cifrada; sem rede, a última cópia.
@@ -192,6 +200,8 @@ pub fn atualizar_copia(url: &str) -> io::Result<Option<String>> {
     }
     let r = p.call().map_err(erro_http)?;
     if r.status().as_u16() == 304 {
+        dados::usar_copia(url);
+        dados::usar_copia(&chave);
         return Ok(None);
     }
     let marca = r.headers().get("etag").and_then(|v| v.to_str().ok()).map(String::from);
@@ -203,6 +213,8 @@ pub fn atualizar_copia(url: &str) -> io::Result<Option<String>> {
     let mudou = antiga.as_ref() != Some(&t);
     if mudou {
         dados::guardar_copia(url, &t);
+    } else {
+        dados::usar_copia(url);
     }
     if let Some(m) = marca {
         dados::guardar_copia(&chave, &m);
@@ -216,6 +228,22 @@ pub struct Aberta {
     pub tamanho: Option<u64>,
     pub parcial: bool,
     pub corpo: Box<dyn Read + Send>,
+}
+
+/// Troca os erros de leitura, que vêm em inglês, por uma explicação.
+struct Corpo<R>(R);
+
+impl<R: Read> Read for Corpo<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf).map_err(|e| {
+            let demorou = e
+                .get_ref()
+                .and_then(|e| e.downcast_ref())
+                .is_some_and(|e| matches!(e, ureq::Error::Timeout(_)));
+            let kind = if demorou { io::ErrorKind::TimedOut } else { e.kind() };
+            io::Error::new(kind, em_palavras(&if demorou { kind.into() } else { e }))
+        })
+    }
 }
 
 /// Endereço de um arquivo deste computador, como uma gravação.
@@ -259,7 +287,7 @@ pub fn abrir(fonte: &Fonte, faixa: Option<(u64, Option<u64>)>) -> io::Result<Abe
         url: r.get_uri().to_string(),
         tamanho,
         parcial,
-        corpo: Box::new(r.into_body().into_with_config().limit(u64::MAX).reader()),
+        corpo: Box::new(Corpo(r.into_body().into_with_config().limit(u64::MAX).reader())),
     })
 }
 
@@ -308,7 +336,15 @@ impl Arquivo {
 
     /// O mesmo arquivo por outra conexão, aberta só se for lida.
     pub fn outro(&self) -> Self {
-        Self::novo(self.fonte.clone(), self.tamanho)
+        Self {
+            // Nos testes, o arquivo só existe na memória.
+            blocos: if cfg!(test) {
+                self.blocos.clone()
+            } else {
+                VecDeque::new()
+            },
+            ..Self::novo(self.fonte.clone(), self.tamanho)
+        }
     }
 
     pub fn tamanho(&self) -> u64 {
@@ -316,7 +352,7 @@ impl Arquivo {
     }
 
     pub fn ler_exato(&mut self, pos: u64, quantos: usize) -> io::Result<Vec<u8>> {
-        if pos + quantos as u64 > self.tamanho {
+        if pos.checked_add(quantos as u64).is_none_or(|fim| fim > self.tamanho) {
             return Err(falha("o vídeo está incompleto no servidor"));
         }
         self.pos = pos;
@@ -382,7 +418,8 @@ impl Arquivo {
             }
             self.corpo = None;
         }
-        Err(erro.unwrap_or_else(|| falha("a conexão caiu")))
+        // Sem o tipo do erro: o fim da conexão não é o fim do arquivo.
+        Err(erro.map_or_else(|| falha("a conexão caiu"), falha))
     }
 }
 
@@ -422,7 +459,9 @@ impl Seek for Arquivo {
 
 /// Junta um endereço relativo ao da playlist.
 pub fn juntar(base: &str, rel: &str) -> String {
-    if rel.contains("://") {
+    // O endereço de outro site pode vir na consulta: `seg.php?u=http://…` ainda é relativo.
+    let esquema = |e: &str| !e.is_empty() && e.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    if rel.split_once("://").is_some_and(|(e, _)| esquema(e)) {
         return rel.to_string();
     }
     let sem_consulta = base.split(['?', '#']).next().unwrap_or(base);
@@ -456,7 +495,14 @@ pub fn juntar(base: &str, rel: &str) -> String {
 
 #[cfg(test)]
 mod testes {
-    use super::{SEM_SERVIDOR, juntar, texto};
+    use super::{Arquivo, SEM_SERVIDOR, decifrar_letras, juntar, texto};
+
+    #[test]
+    fn letras_e_posicoes_estranhas() {
+        assert_eq!(decifrar_letras(b"S\xE3o Paulo".to_vec()), "São Paulo");
+        assert_eq!(decifrar_letras("São Paulo".into()), "São Paulo");
+        assert!(Arquivo::da_memoria(b"curto").ler_exato(u64::MAX, 8).is_err());
+    }
 
     #[test]
     fn diz_quando_o_servidor_nao_existe() {
@@ -473,5 +519,9 @@ mod testes {
         assert_eq!(juntar(b, "//o.com/s.ts"), "https://o.com/s.ts");
         assert_eq!(juntar(b, "http://o.com/s"), "http://o.com/s");
         assert_eq!(juntar("http://h.com", "s.ts"), "http://h.com/s.ts");
+        assert_eq!(
+            juntar(b, "s.php?u=http://o.com/x"),
+            "https://h.com/a/b/s.php?u=http://o.com/x"
+        );
     }
 }

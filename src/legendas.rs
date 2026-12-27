@@ -190,6 +190,9 @@ mod testes {
         assert_eq!(abrir(&z, None).unwrap()[0].texto, "um");
         assert!(abrir(&z, Some((1, 3))).is_err());
         assert!(abrir(&z[..60], None).is_err());
+        for b in crate::player::estragados::estragar(&z, 1000) {
+            _ = abrir(&b, Some((1, 2)));
+        }
         assert!(abrir(b"nada", None).is_err());
         // Windows-1252.
         let v = abrir(b"1\n00:00:01,000 --> 00:00:02,000\nA\xE7\xE3o\n", None).unwrap();

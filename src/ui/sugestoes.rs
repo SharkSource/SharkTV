@@ -131,13 +131,9 @@ impl Janela {
                 .collect();
             for i in 0..12 {
                 for g in &grupos {
-                    v.extend(
-                        g.get(i)
-                            .filter(|x| !v.contains(x))
-                            .copied()
-                            .into_iter()
-                            .collect::<Vec<_>>(),
-                    );
+                    if let Some(x) = g.get(i).filter(|x| !v.contains(x)) {
+                        v.push(*x);
+                    }
                 }
             }
         }

@@ -5,8 +5,10 @@ use crate::formato::{Fonte, normalizar};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, SystemTime};
 use std::{env, fs, io};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
@@ -228,10 +230,19 @@ const MINIMO_CONTINUAR: u32 = 10;
 
 impl Dados {
     pub fn abrir() -> Self {
-        ler(&pasta().join("dados.bin"))
-            .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
-            .unwrap_or_default()
-            .revisar()
+        Self::abrir_de(&pasta().join("dados.bin"))
+    }
+
+    fn abrir_de(caminho: &Path) -> Self {
+        let de = |c: &Path| serde_json::from_slice::<Self>(&ler(c)?).ok();
+        let dados = de(caminho).or_else(|| {
+            // Um arquivo que não abre fica guardado: o próximo salvamento apagaria tudo.
+            if caminho.exists() {
+                _ = fs::rename(caminho, caminho.with_extension("ilegivel"));
+            }
+            de(&caminho.with_extension("anterior"))
+        });
+        dados.unwrap_or_default().revisar()
     }
 
     fn revisar(mut self) -> Self {
@@ -245,7 +256,16 @@ impl Dados {
     }
 
     pub fn salvar(&self) -> io::Result<()> {
-        gravar(&pasta().join("dados.bin"), &serde_json::to_vec(self)?)
+        self.salvar_em(&pasta().join("dados.bin"))
+    }
+
+    /// A versão de antes fica ao lado, para o caso de esta não abrir.
+    fn salvar_em(&self, caminho: &Path) -> io::Result<()> {
+        let novo = provisorio(caminho, &serde_json::to_vec(self)?, true)?;
+        if caminho.exists() {
+            fs::rename(caminho, caminho.with_extension("anterior"))?;
+        }
+        fs::rename(novo, caminho)
     }
 
     pub fn eh_favorito(&self, grupo: Grupo, nome: &str) -> bool {
@@ -511,7 +531,10 @@ fn copia(url: &str) -> PathBuf {
 
 pub fn guardar_copia(url: &str, texto: &str) {
     // Sem a cópia o app só perde o uso sem rede.
-    _ = gravar(&copia(url), texto.as_bytes());
+    let caminho = copia(url);
+    if let Ok(novo) = provisorio(&caminho, texto.as_bytes(), false) {
+        _ = fs::rename(novo, caminho);
+    }
 }
 
 pub fn ler_copia(url: &str) -> Option<String> {
@@ -524,26 +547,51 @@ pub fn ler_copia_nova(url: &str, validade: Duration) -> Option<String> {
     ler_copia(url).filter(|_| quando.elapsed().is_ok_and(|e| e < validade))
 }
 
-/// Apaga cópias de listas que não são mais usadas.
-pub fn limpar_copias(em_uso: &HashSet<String>) {
-    let usadas: HashSet<PathBuf> = em_uso.iter().map(|u| copia(u)).collect();
-    for e in fs::read_dir(pasta().join("copias")).into_iter().flatten().flatten() {
-        if !usadas.contains(&e.path()) {
+/// A cópia continua em uso, mesmo sem ter mudado: `limpar_copias` a poupa.
+pub fn usar_copia(url: &str) {
+    if let Ok(f) = fs::File::options().write(true).open(copia(url)) {
+        _ = f.set_modified(SystemTime::now());
+    }
+}
+
+/// Apaga as cópias que ninguém usa há mais de `idade`.
+pub fn limpar_copias(idade: Duration) {
+    limpar_pasta(&pasta().join("copias"), idade);
+}
+
+fn limpar_pasta(pasta: &Path, idade: Duration) {
+    for e in fs::read_dir(pasta).into_iter().flatten().flatten() {
+        // O provisório que sobrou de um travamento não serve para nada.
+        let idade = if e.path().extension().is_some_and(|x| x == "novo") {
+            idade.min(Duration::from_secs(24 * 3600))
+        } else {
+            idade
+        };
+        let velha = |m: fs::Metadata| m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|p| p >= idade));
+        if e.metadata().is_ok_and(velha) {
             _ = fs::remove_file(e.path());
         }
     }
 }
 
-fn gravar(caminho: &PathBuf, dados: &[u8]) -> io::Result<()> {
-    if let Some(p) = caminho.parent() {
+/// Grava ao lado do destino, com nome próprio: duas threads podem guardar a mesma cópia.
+/// Com `firme`, só volta quando os dados estão mesmo no disco.
+fn provisorio(destino: &Path, dados: &[u8], firme: bool) -> io::Result<PathBuf> {
+    static NUMERO: AtomicU64 = AtomicU64::new(0);
+    if let Some(p) = destino.parent() {
         fs::create_dir_all(p)?;
     }
-    let provisorio = caminho.with_extension("novo");
-    fs::write(&provisorio, cifrar(dados, true)?)?;
-    fs::rename(provisorio, caminho)
+    let n = NUMERO.fetch_add(1, Relaxed);
+    let novo = destino.with_extension(format!("{}-{n}.novo", std::process::id()));
+    let mut f = fs::File::create(&novo)?;
+    f.write_all(&cifrar(dados, true)?)?;
+    if firme {
+        f.sync_all()?;
+    }
+    Ok(novo)
 }
 
-fn ler(caminho: &PathBuf) -> Option<Vec<u8>> {
+fn ler(caminho: &Path) -> Option<Vec<u8>> {
     cifrar(&fs::read(caminho).ok()?, false).ok()
 }
 
@@ -576,7 +624,7 @@ fn cifrar(dados: &[u8], fechar: bool) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Primeira fonte que o player sabe abrir; DASH protegido ainda não é aceito.
+/// As fontes que o player sabe abrir; DASH protegido ainda não é aceito.
 pub fn tocaveis(fontes: &[Fonte]) -> Vec<Fonte> {
     fontes
         .iter()
@@ -603,6 +651,32 @@ mod testes {
         let c = cifrar(b"senha", true).unwrap();
         assert!(!c.windows(5).any(|j| j == b"senha"));
         assert_eq!(cifrar(&c, false).unwrap(), b"senha");
+    }
+
+    #[test]
+    fn dados_sobrevivem_a_um_arquivo_estragado() {
+        let pasta = env::temp_dir().join(format!("sharktv-teste-{}", std::process::id()));
+        let caminho = pasta.join("dados.bin");
+        let com = |volume| Dados {
+            volume,
+            ..Dados::default()
+        };
+        com(10).salvar_em(&caminho).unwrap();
+        com(20).salvar_em(&caminho).unwrap();
+        assert_eq!(Dados::abrir_de(&caminho).volume, 20);
+        fs::write(&caminho, b"estragado").unwrap();
+        assert_eq!(Dados::abrir_de(&caminho).volume, 10);
+        // O estragado foi guardado, e a cópia boa não se perde no próximo salvamento.
+        assert_eq!(fs::read(pasta.join("dados.ilegivel")).unwrap(), b"estragado");
+        com(30).salvar_em(&caminho).unwrap();
+        assert_eq!(Dados::abrir_de(&caminho).volume, 30);
+
+        fs::write(pasta.join("dados.1-1.novo"), b"").unwrap();
+        limpar_pasta(&pasta, Duration::from_secs(60));
+        assert!(caminho.exists() && pasta.join("dados.1-1.novo").exists());
+        limpar_pasta(&pasta, Duration::ZERO);
+        assert_eq!(fs::read_dir(&pasta).unwrap().count(), 0);
+        fs::remove_dir(pasta).unwrap();
     }
 
     #[test]

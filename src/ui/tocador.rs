@@ -597,7 +597,9 @@ impl Janela {
                     }
                     t.mudo = false;
                     t.player.volume(f32::from(v) / 100.0);
-                    self.mudar_dados(|d| d.volume = v);
+                    // Arrastar o controle passa por aqui a cada ponto: grava só quando ele para.
+                    Rc::make_mut(&mut self.dados).volume = v;
+                    self.volume_novo = Some(context.set_timeout(ARRASTE, Message::Volume));
                 }
             }
             Controle::Aumentar(n) => {
@@ -736,7 +738,7 @@ impl Janela {
         if let Some(n) = &t.nota {
             camadas.push(keyed("nota", Self::nota(n, t.pequena)));
         }
-        if let Some(p) = self.painel_do_erro(t, &e) {
+        if let Some(p) = Self::painel_do_erro(t, &e) {
             camadas.push(keyed("erro-legenda", p));
         }
         if t.lista {
@@ -1147,7 +1149,7 @@ impl Janela {
             ));
         }
         if t.estado.duracao.is_none()
-            && let Some(b) = self.barra_ao_vivo(t, e)
+            && let Some(b) = Self::barra_ao_vivo(t, e)
         {
             base.push(keyed(format!("rever{}", t.vez), b));
         }

@@ -124,10 +124,10 @@ fn ler_moov(moov: &[u8]) -> Vec<Faixa> {
 
 fn ler_trak(trak: &[u8]) -> Option<Faixa> {
     let tkhd = caixa(trak, &[b"tkhd"])?;
-    let id = u32_em(tkhd, if tkhd[0] == 1 { 20 } else { 12 })?;
+    let id = u32_em(tkhd, if *tkhd.first()? == 1 { 20 } else { 12 })?;
     let mdia = caixa(trak, &[b"mdia"])?;
     let mdhd = caixa(mdia, &[b"mdhd"])?;
-    let (escala, lingua) = if mdhd[0] == 1 {
+    let (escala, lingua) = if *mdhd.first()? == 1 {
         (u32_em(mdhd, 20)?, u16_em(mdhd, 32)?)
     } else {
         (u32_em(mdhd, 12)?, u16_em(mdhd, 20)?)
@@ -139,14 +139,14 @@ fn ler_trak(trak: &[u8]) -> Option<Faixa> {
     // A lista de edição diz em que ponto da faixa o vídeo começa.
     let inicio = caixa(trak, &[b"edts", b"elst"])
         .and_then(|e| {
-            let longa = e[0] == 1;
-            (0..u32_em(e, 4)? as usize).find_map(|i| {
+            let longa = *e.first()? == 1;
+            (0..(u32_em(e, 4)? as usize).min(e.len() / 12)).find_map(|i| {
                 let t = if longa {
                     u64_em(e, 8 + i * 20 + 8)? as i64
                 } else {
                     i64::from(u32_em(e, 8 + i * 12 + 4)? as i32)
                 };
-                (t >= 0).then_some(t)
+                (0..1 << 48).contains(&t).then_some(t)
             })
         })
         .unwrap_or(0);
@@ -255,10 +255,13 @@ fn ler_esds(mut b: &[u8]) -> Option<(u8, Vec<u8>)> {
     }
 }
 
+/// Mais do que um dia inteiro de quadros: acima disto, a tabela está estragada.
+const MAXIMO_AMOSTRAS: usize = 8_000_000;
+
 fn ler_tabelas(stbl: &[u8]) -> Option<Vec<Amostra>> {
     let stsz = caixa(stbl, &[b"stsz"])?;
     let (fixo, total) = (u32_em(stsz, 4)?, u32_em(stsz, 8)? as usize);
-    if fixo == 0 && stsz.len() < 12 + total * 4 {
+    if total > MAXIMO_AMOSTRAS || fixo == 0 && stsz.len() < 12 + total * 4 {
         return None;
     }
     let mut v = Vec::with_capacity(total);
@@ -295,7 +298,7 @@ fn ler_tabelas(stbl: &[u8]) -> Option<Vec<Amostra>> {
                 desloca: 0,
                 dts: 0,
             });
-            pos += u64::from(tamanho);
+            pos = pos.checked_add(u64::from(tamanho))?;
         }
     }
     let mut i = 0;
@@ -350,7 +353,7 @@ impl Mp4 {
     pub fn abrir(mut arquivo: Arquivo) -> io::Result<Self> {
         let mut p = 0;
         let moov = loop {
-            if p + 8 > arquivo.tamanho() {
+            if arquivo.tamanho() < 8 || p > arquivo.tamanho() - 8 {
                 return Err(falha("arquivo MP4 sem índice"));
             }
             let c = arquivo.ler_exato(p, 16.min((arquivo.tamanho() - p) as usize))?;
@@ -368,7 +371,7 @@ impl Mp4 {
             if n < cab {
                 return Err(falha("arquivo MP4 com defeito"));
             }
-            p += n;
+            p = p.saturating_add(n);
         };
         let mut faixas = ler_moov(&moov);
         faixas.retain(|f| !f.amostras.is_empty());
@@ -573,7 +576,7 @@ impl Fragmentos {
             }
         }
         let tfdt = caixa(traf, &[b"tfdt"])?;
-        let mut dts = if tfdt[0] == 1 {
+        let mut dts = if *tfdt.first()? == 1 {
             u64_em(tfdt, 4)?
         } else {
             u64::from(u32_em(tfdt, 4)?)
@@ -593,18 +596,18 @@ impl Fragmentos {
                 pos = base.checked_add_signed(d as i32 as isize)?;
             }
             let primeira = le(marcas & 4 != 0)?;
-            for i in 0..u32_em(trun, 4)? {
+            for i in 0..u32_em(trun, 4)?.min(b.len() as u32) {
                 let duracao = le(marcas & 0x100 != 0)?.unwrap_or(padrao.duracao);
                 let tamanho = le(marcas & 0x200 != 0)?.unwrap_or(padrao.tamanho) as usize;
                 let m = le(marcas & 0x400 != 0)?
                     .or(primeira.filter(|_| i == 0))
                     .unwrap_or(padrao.marcas);
                 let desloca = le(marcas & 0x800 != 0)?.unwrap_or(0) as i32;
-                let dados = b.get(pos..pos + tamanho)?.to_vec();
-                let pts = faixa.tempo(dts + i64::from(desloca) - faixa.inicio);
+                let dados = b.get(pos..pos.checked_add(tamanho)?)?.to_vec();
+                let pts = faixa.tempo(dts.wrapping_add(i64::from(desloca)).wrapping_sub(faixa.inicio));
                 saida.push((faixa.tempo(dts), faixa.pacote(pts, m & 0x1_0000 == 0, dados)));
                 pos += tamanho;
-                dts += i64::from(duracao);
+                dts = dts.wrapping_add(i64::from(duracao));
             }
         }
         Some(())
@@ -614,6 +617,29 @@ impl Fragmentos {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    fn feita(tipo: &[u8; 4], partes: &[&[u8]]) -> Vec<u8> {
+        let corpo = partes.concat();
+        [&(corpo.len() as u32 + 8).to_be_bytes(), &tipo[..], &corpo].concat()
+    }
+
+    #[test]
+    fn caixas_estragadas_nao_derrubam() {
+        // Vazias, onde o primeiro byte diz a versão.
+        assert!(ler_trak(&feita(b"tkhd", &[])).is_none());
+        let tkhd = feita(b"tkhd", &[&[0; 16]]);
+        assert!(ler_trak(&[tkhd, feita(b"mdia", &[&feita(b"mdhd", &[])])].concat()).is_none());
+        // Quatro bilhões de quadros de um byte.
+        let stsz = feita(b"stsz", &[&[0; 4], &1u32.to_be_bytes(), &[0xFF; 4]]);
+        assert!(ler_tabelas(&stsz).is_none());
+        // Tamanho que passa do fim do arquivo.
+        assert!(
+            Mp4::abrir(Arquivo::da_memoria(&[
+                0, 0, 0, 1, b'f', b'r', b'e', b'e', 255, 255, 255, 255, 255, 255, 255, 255
+            ]))
+            .is_err()
+        );
+    }
 
     #[test]
     fn legenda_dentro_do_video() {

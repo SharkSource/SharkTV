@@ -57,6 +57,9 @@ impl Dolby {
                         continue;
                     };
                     let canais = (b.len() / 4 / a.samples as usize) as u32;
+                    if canais == 0 {
+                        continue;
+                    }
                     if som.dados.is_empty() {
                         som.canais = canais;
                         som.taxa = p.trilha.taxa;
@@ -96,7 +99,7 @@ mod testes {
     ];
 
     fn pacotes(b: &[u8]) -> Vec<Pacote> {
-        let mut es = Es::novo(Box::new(std::io::Cursor::new(b.to_vec())), Codec::Ac3);
+        let mut es = Es::novo(Box::new(std::io::Cursor::new(b.to_vec())), Codec::Ac3, false);
         std::iter::from_fn(|| es.proximo().unwrap()).collect()
     }
 

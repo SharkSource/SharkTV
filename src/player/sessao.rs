@@ -7,10 +7,11 @@ use super::decod::{self, Som};
 use super::legenda::Fala;
 use super::ritmo::Ritmo;
 use super::tela::{Quadro, Tela};
-use super::{Demux, Pacote, SEGUNDO, Tempo, Trilha, fonte};
+use super::{DEFEITO, Demux, Pacote, SEGUNDO, Tempo, Trilha, fonte};
 use crate::formato::Fonte;
-use crate::imagens;
+use crate::{imagens, trancar};
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -175,10 +176,19 @@ impl Player {
         });
         self.atual = Some(Arc::clone(&n));
         imagens::com_video(self.tela.is_some());
+        let (a, b, c) = (Arc::clone(&n), Arc::clone(&n), Arc::clone(&n));
         let criar = |nome: &str, f: Box<dyn FnOnce() + Send>| {
-            _ = thread::Builder::new().name(nome.into()).stack_size(512 * 1024).spawn(f);
+            let r = thread::Builder::new()
+                .name(nome.into())
+                .stack_size(super::PILHA)
+                .spawn(f);
+            if let Err(e) = r {
+                n.mudar(|i| {
+                    i.fase_geral = Fase::Erro;
+                    i.erro = e.to_string();
+                });
+            }
         };
-        let (a, b, c) = (Arc::clone(&n), Arc::clone(&n), n);
         criar("rede", Box::new(move || rede(&a, &p)));
         if let Some(tela) = self.tela.clone() {
             criar("video", Box::new(move || Video::novo(&b, &tela).rodar()));
@@ -410,6 +420,13 @@ impl Interno {
         self.antena.as_ref()?.janela()
     }
 
+    /// O vídeo andou de novo: o aviso de conexão perdida sai, os outros ficam.
+    fn voltou(&mut self) {
+        if self.aviso == CAIU {
+            self.aviso.clear();
+        }
+    }
+
     /// Dá para reler a partir de um ponto qualquer.
     fn volta(&self) -> bool {
         self.duracao.is_some() || self.antena.is_some()
@@ -563,7 +580,7 @@ struct Nucleo {
 
 impl Nucleo {
     fn trancar(&self) -> MutexGuard<'_, Interno> {
-        self.interno.lock().unwrap_or_else(|e| e.into_inner())
+        trancar(&self.interno)
     }
 
     fn vivo(&self) -> bool {
@@ -637,9 +654,10 @@ fn rede(n: &Nucleo, pedido: &Pedido) {
     } = *pedido;
     let mut motivo = String::from("nenhum endereço para tocar");
     let mut onde = inicio;
-    // A última que tocou, e desde quando nada toca.
+    // A última que tocou, desde quando nada toca e onde o vídeo estava da última vez.
     let mut boa = None;
     let mut parou = Instant::now();
+    let mut caiu_em: Option<Tempo> = None;
     let mut passo = 0;
     let mut voltas: u32 = 0;
     loop {
@@ -675,7 +693,7 @@ fn rede(n: &Nucleo, pedido: &Pedido) {
                 i.imagem = (0, 0);
                 i.antena = None;
                 i.aviso.clear();
-                if voltas > 0 {
+                if voltas > 0 || tentativas > 0 {
                     i.aviso = CAIU.into();
                 }
                 i.esvaziar(None);
@@ -683,20 +701,24 @@ fn rede(n: &Nucleo, pedido: &Pedido) {
                 i.quadros
             });
             let comeco = Instant::now();
-            let aberta = match canal {
-                Some(guardar) => sintonizar(&fontes[qual], altura, guardar, true, Arc::clone(&n.parar)),
-                None => fonte::abrir(&fontes[qual], altura),
+            let tocar = || {
+                let aberta = match canal {
+                    Some(guardar) => sintonizar(&fontes[qual], altura, guardar, true, Arc::clone(&n.parar)),
+                    None => fonte::abrir(&fontes[qual], altura),
+                };
+                match aberta {
+                    Ok(d) => ler(n, d, onde),
+                    Err(e) => Saiu::Falhou(e.to_string()),
+                }
             };
-            let saiu = match aberta {
-                Ok(d) => ler(n, d, onde),
-                Err(e) => Saiu::Falhou(e.to_string()),
-            };
+            // Um arquivo que quebre a leitura conta como fonte com defeito.
+            let saiu = catch_unwind(AssertUnwindSafe(tocar)).unwrap_or_else(|_| Saiu::Falhou(DEFEITO.into()));
             if !n.vivo() {
                 return;
             }
             let Saiu::Falhou(e) = saiu else { return };
             motivo = e;
-            let (tocou, desta_vez, recusada) = {
+            let (tocou, desta_vez, recusada, com_fim) = {
                 let i = n.trancar();
                 if i.duracao.is_some() && i.relogio.base.is_some() {
                     onde = i.relogio.agora();
@@ -705,6 +727,7 @@ fn rede(n: &Nucleo, pedido: &Pedido) {
                     i.quadros > 0 || i.tocou,
                     i.quadros > quadros || i.tocou,
                     i.recusada.is_some(),
+                    i.duracao.is_some(),
                 )
             };
             if comeco.elapsed() > Duration::from_secs(60) {
@@ -712,8 +735,12 @@ fn rede(n: &Nucleo, pedido: &Pedido) {
             }
             if desta_vez && !recusada {
                 boa = Some(qual);
-                parou = Instant::now();
-                voltas = 0;
+                // Um vídeo que cai sempre no mesmo ponto está com defeito: insistir tem limite.
+                if !com_fim || caiu_em.is_none_or(|t| (onde - t).abs() > 5 * SEGUNDO) {
+                    parou = Instant::now();
+                    voltas = 0;
+                    caiu_em = Some(onde);
+                }
             }
             tentativas += 1;
             if !tocou || recusada || tentativas > 2 {
@@ -759,7 +786,6 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
         }
     }
     n.mudar(|i| {
-        i.aviso.clear();
         i.duracao = duracao;
         i.antena = d.antena();
         i.legendas = legendas;
@@ -870,6 +896,7 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
                 n.mudar(|i| {
                     i.fim = true;
                     i.carregando = false;
+                    i.voltou();
                 });
                 n.dados.notify_all();
             }
@@ -902,6 +929,7 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
                         n.mudar(|i| {
                             i.carregando = false;
                             i.tocou = true;
+                            i.voltou();
                         });
                         continue;
                     }
@@ -967,7 +995,12 @@ struct Video<'a> {
     drenando: bool,
     acabou: bool,
     acordado: bool,
+    /// Erros seguidos do decodificador, sem nenhum quadro no meio.
+    falhas: u32,
 }
+
+/// Depois disto, o defeito não é de um quadro ou outro.
+const MAXIMO_FALHAS: u32 = 12;
 
 impl<'a> Video<'a> {
     fn novo(n: &'a Nucleo, tela: &'a Arc<Tela>) -> Self {
@@ -984,7 +1017,26 @@ impl<'a> Video<'a> {
             drenando: false,
             acabou: false,
             acordado: false,
+            falhas: 0,
         }
+    }
+
+    /// Quadro estragado: recomeça no próximo quadro-chave.
+    fn falhou(&mut self) {
+        self.decod = None;
+        self.esperar_chave = true;
+        self.falhas += 1;
+        if self.falhas == MAXIMO_FALHAS {
+            self.falhas = 0;
+            self.recusar("o Windows não conseguiu decodificar a imagem deste vídeo".into());
+        }
+    }
+
+    /// Passa para a próxima fonte.
+    fn recusar(&self, motivo: String) {
+        self.n.mudar(|i| i.recusada = Some(motivo));
+        self.n.espaco.notify_all();
+        self.n.esperar(200);
     }
 
     fn rodar(mut self) {
@@ -1020,6 +1072,7 @@ impl<'a> Video<'a> {
             } else {
                 Default::default()
             };
+            // SAFETY: só pede ao Windows para não apagar a tela enquanto esta thread toca.
             unsafe { SetThreadExecutionState(ES_CONTINUOUS | extra) };
         }
     }
@@ -1041,6 +1094,7 @@ impl<'a> Video<'a> {
         if let Some(d) = &mut self.decod {
             match d.receber() {
                 Ok(Some(q)) => {
+                    self.falhas = 0;
                     self.prontos.push_back(q);
                     return true;
                 }
@@ -1049,11 +1103,7 @@ impl<'a> Video<'a> {
                     return true;
                 }
                 Ok(None) => {}
-                Err(_) => {
-                    // Quadro estragado: recomeça no próximo quadro-chave.
-                    self.decod = None;
-                    self.esperar_chave = true;
-                }
+                Err(_) => self.falhou(),
             }
         }
         let p = match self.pendente.take().or_else(|| self.n.retirar(true, self.serie)) {
@@ -1082,13 +1132,10 @@ impl<'a> Video<'a> {
             match decod::Video::novo(&p.trilha, self.tela) {
                 Ok(d) => self.decod = Some(d),
                 Err(_) => {
-                    let e = format!(
+                    self.recusar(format!(
                         "o Windows não tem o decodificador de vídeo {} instalado",
                         p.trilha.codec.nome()
-                    );
-                    self.n.mudar(|i| i.recusada = Some(e));
-                    self.n.espaco.notify_all();
-                    self.n.esperar(200);
+                    ));
                     return true;
                 }
             }
@@ -1096,10 +1143,7 @@ impl<'a> Video<'a> {
         match self.decod.as_mut().unwrap().enviar(&p) {
             Ok(true) => {}
             Ok(false) => self.pendente = Some(p),
-            Err(_) => {
-                self.decod = None;
-                self.esperar_chave = true;
-            }
+            Err(_) => self.falhou(),
         }
         true
     }

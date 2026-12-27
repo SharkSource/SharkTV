@@ -6,6 +6,8 @@ mod cinema;
 mod decod;
 mod dolby;
 mod es;
+#[cfg(test)]
+pub(crate) mod estragados;
 mod fonte;
 mod gravacao;
 mod gravador;
@@ -35,9 +37,14 @@ pub fn ler_falas(texto: &str) -> Vec<Fala> {
     v
 }
 
+/// Pilha das threads do player. O som Dolby usa bem mais de 512 KB sem otimizar; o Windows só
+/// reserva o espaço e gasta memória conforme o uso.
+const PILHA: usize = 4 * 1024 * 1024;
 /// Tempo do player em unidades de 100 ns, as mesmas do Media Foundation.
 pub type Tempo = i64;
 pub const SEGUNDO: Tempo = 10_000_000;
+/// O que se diz quando um arquivo quebra a leitura.
+const DEFEITO: &str = "o vídeo está com defeito";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
@@ -295,7 +302,8 @@ mod testes {
         // Depois de avançar, cada um começa no seu segmento.
         c.reiniciar(6 * SEGUNDO, 4 * SEGUNDO);
         assert_eq!(c.ajustar(16 * SEGUNDO, false, true), 6 * SEGUNDO);
-        assert_eq!(c.ajustar(14 * SEGUNDO, false, false), 4 * SEGUNDO); // Segmentos desencontrados: o som começa 8 s antes e chega inteiro primeiro.
+        assert_eq!(c.ajustar(14 * SEGUNDO, false, false), 4 * SEGUNDO);
+        // Segmentos desencontrados: o som começa 8 s antes e chega inteiro primeiro.
         c.reiniciar(32 * SEGUNDO, 24 * SEGUNDO);
         for i in 0..=160 {
             c.ajustar(24 * SEGUNDO + i * SEGUNDO / 10, false, false);

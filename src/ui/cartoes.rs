@@ -533,12 +533,12 @@ impl Fileira<'_> {
                     .keyed_children(direita),
             ),
         ];
-        let itens = (inicio..(inicio + self.por_vez).min(self.total)).collect::<Vec<_>>();
+        let itens = inicio..(inicio + self.por_vez).min(self.total);
         keyed(
             self.chave,
             StackPanel::new().spacing(12.0).children((
                 Grid::new().height(32.0).keyed_children(cab),
-                linha_de(self.por_vez, self.altura, itens.into_iter().map(|i| (i, item(i)))),
+                linha_de(self.por_vez, self.altura, itens.map(|i| (i, item(i)))),
             )),
         )
     }

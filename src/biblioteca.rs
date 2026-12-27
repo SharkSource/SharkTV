@@ -8,13 +8,15 @@ use crate::formato::guia::Guia;
 use crate::formato::xtream::{self, Conta};
 use crate::formato::{Canal, Fonte, eh_adulto, letra, m3u, normalizar};
 use crate::notas::{separar_ano, separar_numero};
-use crate::rede;
+use crate::{rede, trancar};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Titulo {
@@ -94,9 +96,15 @@ impl Leitor {
     }
 
     fn texto(&self, url: &str) -> io::Result<String> {
-        self.usados.lock().unwrap().push(url.to_string());
+        trancar(&self.usados).push(url.to_string());
         match dados::ler_copia(url) {
-            Some(t) => Ok(t),
+            Some(t) => {
+                // Sem rede por muito tempo, as listas em uso continuam guardadas.
+                if self.so_copias {
+                    dados::usar_copia(url);
+                }
+                Ok(t)
+            }
             None if self.so_copias => Err(rede::falha("sem cópia guardada")),
             None => rede::texto_guardado(url),
         }
@@ -104,12 +112,12 @@ impl Leitor {
 
     /// Confere com os servidores o que foi lido; `true` quando algo mudou.
     fn conferir(self) -> bool {
-        let usados = Mutex::new(self.usados.into_inner().unwrap());
+        let usados = Mutex::new(self.usados.into_inner().unwrap_or_else(|e| e.into_inner()));
         let mudou = AtomicBool::new(false);
         thread::scope(|s| {
             for _ in 0..4 {
                 s.spawn(|| {
-                    while let Some(u) = { usados.lock().unwrap().pop() } {
+                    while let Some(u) = { trancar(&usados).pop() } {
                         if rede::atualizar_copia(&u).is_ok_and(|t| t.is_some()) {
                             mudou.store(true, Relaxed);
                         }
@@ -148,7 +156,7 @@ pub fn carregar(listas: &[Lista], adulto: bool, enviar: &(impl Fn(Parte) + Sync)
                 let (canais, radios) = (&canais, &radios);
                 move |p: Parte| match p {
                     Parte::Canais(c) => {
-                        let mut v = canais.lock().unwrap();
+                        let mut v = trancar(canais);
                         v[i] = c;
                         let mut todos = Vec::new();
                         for c in v.iter() {
@@ -157,7 +165,7 @@ pub fn carregar(listas: &[Lista], adulto: bool, enviar: &(impl Fn(Parte) + Sync)
                         enviar(Parte::Canais(todos));
                     }
                     Parte::Radios(r) => {
-                        let mut v = radios.lock().unwrap();
+                        let mut v = trancar(radios);
                         v[i] = r;
                         let mut vistos = HashSet::new();
                         let mut todas = v.concat();
@@ -165,16 +173,16 @@ pub fn carregar(listas: &[Lista], adulto: bool, enviar: &(impl Fn(Parte) + Sync)
                         enviar(Parte::Radios(todas));
                     }
                     Parte::Titulos(t) => {
-                        let mut v = titulos.lock().unwrap();
+                        let mut v = trancar(titulos);
                         v[i].extend(t);
-                        let f = fichas.lock().unwrap().clone();
+                        let f = trancar(fichas).clone();
                         enviar(Parte::Titulos(em_ordem(&v, f.as_deref())));
                     }
                     Parte::Fichas(f) => {
-                        *fichas.lock().unwrap() = Some(Arc::clone(&f));
+                        *trancar(fichas) = Some(Arc::clone(&f));
                         enviar(Parte::Fichas(Arc::clone(&f)));
                         // Com os números do TMDB, dá para reconhecer mais versões do mesmo filme.
-                        let v = titulos.lock().unwrap();
+                        let v = trancar(titulos);
                         if v.iter().any(|v| !v.is_empty()) {
                             enviar(Parte::Titulos(em_ordem(&v, Some(&f))));
                         }
@@ -183,21 +191,29 @@ pub fn carregar(listas: &[Lista], adulto: bool, enviar: &(impl Fn(Parte) + Sync)
                 }
             };
             s.spawn(move || {
-                let copias = Leitor::novo(true);
-                let mostrou = AtomicBool::new(false);
-                uma(l, adulto, &copias, &|p| {
-                    if !matches!(p, Parte::Aviso(_)) {
-                        mostrou.store(true, Relaxed);
-                        juntar(p);
+                let ler = || {
+                    let copias = Leitor::novo(true);
+                    let mostrou = AtomicBool::new(false);
+                    uma(l, adulto, &copias, &|p| {
+                        if !matches!(p, Parte::Aviso(_)) {
+                            mostrou.store(true, Relaxed);
+                            juntar(p);
+                        }
+                    });
+                    if mostrou.into_inner() {
+                        if !copias.conferir() {
+                            return;
+                        }
+                        trancar(titulos)[i].clear();
                     }
-                });
-                if mostrou.into_inner() {
-                    if !copias.conferir() {
-                        return;
-                    }
-                    titulos.lock().unwrap()[i].clear();
+                    uma(l, adulto, &Leitor::novo(false), &juntar);
+                };
+                // Uma lista que quebre a leitura não leva junto as outras.
+                if catch_unwind(AssertUnwindSafe(ler)).is_err() {
+                    enviar(Parte::Aviso(
+                        "Uma das listas está com defeito e não abriu inteira.".into(),
+                    ));
                 }
-                uma(l, adulto, &Leitor::novo(false), &juntar);
             });
         }
     });
@@ -344,7 +360,7 @@ fn uma(l: &Lista, adulto: bool, leitor: &Leitor, enviar: &(impl Fn(Parte) + Sync
         Lista::Arquivo { nome, caminho } => (
             nome,
             fs::read(caminho)
-                .map(|b| ler_m3u(&String::from_utf8_lossy(&b), adulto, enviar))
+                .map(|b| ler_m3u(&rede::decifrar_letras(b), adulto, enviar))
                 .map_err(|_| rede::falha("o arquivo não foi encontrado")),
         ),
     };
@@ -693,11 +709,7 @@ fn xtream(c: Conta, link: &str, adulto: bool, leitor: &Leitor, enviar: &(impl Fn
                 origem: Origem::Xtream {
                     conta: Arc::clone(&c),
                     id: i.id.into(),
-                    extensao: if i.extensao.is_empty() {
-                        "mp4".into()
-                    } else {
-                        i.extensao.into()
-                    },
+                    extensao: i.extensao.into(),
                 },
             })
             .collect();
@@ -835,8 +847,13 @@ impl Origem {
 
 /// Apaga do disco as cópias das listas e as imagens; as que continuam em uso voltam ao recarregar.
 pub fn limpar() {
-    dados::limpar_copias(&HashSet::new());
+    dados::limpar_copias(Duration::ZERO);
     crate::imagens::limpar();
+}
+
+/// Apaga o que ninguém abre há meses, como a sinopse de um filme já visto.
+pub fn arrumar() {
+    dados::limpar_copias(Duration::from_secs(90 * 24 * 3600));
 }
 
 /// Fonte de uma rádio.

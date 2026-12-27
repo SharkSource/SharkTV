@@ -1,12 +1,15 @@
 //! Áudio puro, sem contêiner: rádios em AAC (ADTS) ou MP3.
 
 use super::{Codec, Demux, Pacote, SEGUNDO, Tempo, Trilha, quadros};
+use crate::rede::falha;
 use std::io::{self, Read};
 use std::sync::Arc;
 
 pub struct Es {
     corpo: Box<dyn Read + Send>,
     codec: Codec,
+    /// Uma rádio não acaba: o fim da conexão é uma queda.
+    ao_vivo: bool,
     dados: Vec<u8>,
     pos: usize,
     tempo: Tempo,
@@ -14,10 +17,11 @@ pub struct Es {
 }
 
 impl Es {
-    pub fn novo(corpo: Box<dyn Read + Send>, codec: Codec) -> Self {
+    pub fn novo(corpo: Box<dyn Read + Send>, codec: Codec, ao_vivo: bool) -> Self {
         Self {
             corpo,
             codec,
+            ao_vivo,
             dados: Vec::new(),
             pos: 0,
             tempo: 0,
@@ -55,7 +59,7 @@ pub fn segmento(mut b: &[u8]) -> (Option<Tempo>, Vec<Pacote>) {
     }
     let mut quadros = Vec::new();
     if let Some(c) = detectar(b) {
-        let mut es = Es::novo(Box::new(io::Cursor::new(b.to_vec())), c);
+        let mut es = Es::novo(Box::new(io::Cursor::new(b.to_vec())), c, false);
         while let Ok(Some(p)) = es.proximo() {
             quadros.push(p);
         }
@@ -115,6 +119,9 @@ impl Demux for Es {
             let n = self.corpo.read(&mut self.dados[antes..])?;
             self.dados.truncate(antes + n);
             if n == 0 {
+                if self.ao_vivo {
+                    return Err(falha("a rádio parou de transmitir"));
+                }
                 return Ok(None);
             }
         }

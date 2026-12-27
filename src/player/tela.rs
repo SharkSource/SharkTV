@@ -1,6 +1,11 @@
 //! Desenha os quadros com o processador de vídeo da GPU em uma swapchain para o WinUI.
+//!
+//! Os blocos `unsafe` são chamadas a objetos COM do Windows, que o próprio Rust segura enquanto são
+//! usados: os ponteiros passados apontam para variáveis locais, vivas até a chamada voltar. O que
+//! foge disto está explicado no lugar.
 
 use super::Tempo;
+use crate::trancar;
 use std::mem::ManuallyDrop;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -98,7 +103,7 @@ pub struct Tela {
     versao: AtomicU32,
 }
 
-// O dispositivo está em modo multithread e a swapchain só é usada com o Mutex fechado.
+// SAFETY: o dispositivo está em modo multithread e a swapchain só é usada com o Mutex fechado.
 unsafe impl Send for Tela {}
 unsafe impl Sync for Tela {}
 
@@ -145,12 +150,12 @@ impl Tela {
 
     /// Para entregar ao `SwapChainPanel`.
     pub fn corrente(&self) -> IUnknown {
-        self.superficie.lock().unwrap().corrente.cast().unwrap()
+        trancar(&self.superficie).corrente.cast().unwrap()
     }
 
     pub fn redimensionar(&self, pixels: (u32, u32), escala: (f32, f32)) {
         let novo = ((pixels.0.max(16), pixels.1.max(16)), escala);
-        let mut p = self.pedido.lock().unwrap();
+        let mut p = trancar(&self.pedido);
         if *p != novo {
             *p = novo;
             self.versao.fetch_add(1, Relaxed);
@@ -170,7 +175,7 @@ impl Tela {
     }
 
     pub fn apagar(&self) {
-        let s = self.superficie.lock().unwrap();
+        let s = trancar(&self.superficie);
         unsafe {
             let Ok(fundo) = s.corrente.GetBuffer::<ID3D11Texture2D>(0) else {
                 return;
@@ -191,12 +196,12 @@ impl Tela {
 
     /// `ainda` é conferido com a tela reservada: um canal já fechado não desenha por cima do novo.
     pub(crate) fn mostrar(&self, q: &Quadro, ainda: impl Fn() -> bool) -> Result<()> {
-        let mut s = self.superficie.lock().unwrap();
+        let mut s = trancar(&self.superficie);
         if !ainda() {
             return Ok(());
         }
         let g = &self.grafico;
-        let (tamanho, escala) = *self.pedido.lock().unwrap();
+        let (tamanho, escala) = *trancar(&self.pedido);
         unsafe {
             if s.tamanho != tamanho {
                 s.saida = None;
@@ -326,7 +331,7 @@ impl Tela {
 
     /// Copia a imagem atual em BGRA; serve para conferir o player sem janela.
     pub fn foto(&self) -> Result<(u32, u32, Vec<u8>)> {
-        let s = self.superficie.lock().unwrap();
+        let s = trancar(&self.superficie);
         let g = &self.grafico;
         unsafe {
             // Depois do Present, a imagem mostrada é o buffer 1.
@@ -345,6 +350,7 @@ impl Tela {
             g.contexto.Map(&copia, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
             let mut v = Vec::with_capacity((d.Width * d.Height * 4) as usize);
             for y in 0..d.Height as usize {
+                // SAFETY: a textura mapeada tem `Height` linhas de `RowPitch` bytes, até o `Unmap`.
                 let linha = (m.pData as *const u8).add(y * m.RowPitch as usize);
                 v.extend(std::slice::from_raw_parts(linha, d.Width as usize * 4));
             }

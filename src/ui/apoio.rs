@@ -700,7 +700,7 @@ impl Janela {
     }
 
     /// Barra do canal ao vivo: até onde dá para voltar e quanto falta para o que está no ar.
-    pub(super) fn barra_ao_vivo(&self, t: &Tocador, e: &Enviar) -> Option<Grid> {
+    pub(super) fn barra_ao_vivo(t: &Tocador, e: &Enviar) -> Option<Grid> {
         let (a, b) = t.janela()?;
         let atraso = t.atraso();
         let fracao = ((t.posicao() - a) / (b - a)).clamp(0.0, 1.0);
@@ -738,8 +738,8 @@ impl Janela {
         )
     }
 
-    /// Resultado da busca de legendas, ao lado do vídeo.
-    pub(super) fn painel_do_erro(&self, t: &Tocador, e: &Enviar) -> Option<Border> {
+    /// Por que o arquivo de legenda não abriu, ao lado do vídeo.
+    pub(super) fn painel_do_erro(t: &Tocador, e: &Enviar) -> Option<Border> {
         let m = t.erro_legenda.as_ref()?;
         let corpo = StackPanel::new()
             .spacing(16.0)

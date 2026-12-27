@@ -85,7 +85,13 @@ fn atributos(t: &str) -> impl Iterator<Item = (&str, &str)> {
 fn faixa(t: &str, anterior: u64) -> Option<(u64, u64)> {
     let (n, inicio) = t.split_once('@').map_or((t, None), |(n, i)| (n, i.parse().ok()));
     let inicio = inicio.unwrap_or(anterior);
-    Some((inicio, inicio + n.trim().parse::<u64>().ok()?))
+    let n = n.trim().parse::<u64>().ok().filter(|n| *n > 0)?;
+    Some((inicio, inicio.checked_add(n)?))
+}
+
+/// Segundos de uma playlist; `inf` e negativos, que também são números, não valem.
+fn segundos(t: &str) -> Option<f64> {
+    t.trim().parse().ok().filter(|s| (0.0..=86_400.0).contains(s))
 }
 
 fn ler_lista(texto: &str, base: &str) -> io::Result<Lista> {
@@ -117,9 +123,11 @@ fn ler_lista(texto: &str, base: &str) -> io::Result<Lista> {
         };
         let (nome, valor) = marca.split_once(':').unwrap_or((marca, ""));
         match nome {
-            "EXTINF" => duracao = Some(valor.split(',').next().unwrap_or("").trim().parse().unwrap_or(0.0)),
-            "EXT-X-TARGETDURATION" => l.alvo = valor.parse().unwrap_or(6.0),
-            "EXT-X-MEDIA-SEQUENCE" => numero = valor.parse().unwrap_or(0),
+            "EXTINF" => duracao = Some(valor.split(',').next().and_then(segundos).unwrap_or(0.0)),
+            "EXT-X-TARGETDURATION" => l.alvo = segundos(valor).unwrap_or(6.0),
+            "EXT-X-MEDIA-SEQUENCE" => {
+                numero = valor.trim().parse().ok().filter(|n| *n < u64::MAX / 2).unwrap_or(0);
+            }
             "EXT-X-DISCONTINUITY" => descontinuo = true,
             "EXT-X-ENDLIST" => l.fim = true,
             "EXT-X-BYTERANGE" => {
@@ -258,6 +266,8 @@ struct Aberto {
 }
 
 const BLOCO: usize = 64 * 1024;
+/// O que se guarda de um pedaço que só pode ser lido inteiro.
+const MAIOR_PEDACO: usize = 512 * 1024 * 1024;
 /// Pausas, em ms, entre as tentativas de retomar um segmento que caiu.
 const ESPERAS: [u64; 7] = [0, 300, 700, 1500, 2500, 3000, 3000];
 /// Ao vivo, insistir demais deixa o canal para trás.
@@ -388,6 +398,11 @@ impl Corrente {
         };
         a.pendente.truncate(antes + n);
         a.lidos += n as u64;
+        if a.pendente.len().max(self.solto.len()) > MAIOR_PEDACO {
+            self.aberto = None;
+            self.solto.clear();
+            return Err(falha("pedaço de vídeo grande demais"));
+        }
         let acabou = n == 0;
         if a.fragmentado && !acabou {
             return Ok(true);
@@ -638,10 +653,10 @@ impl Aberto {
 }
 
 fn baixar_lista(fonte: &Fonte) -> io::Result<Lista> {
-    let mut texto = String::new();
+    let mut texto = Vec::new();
     let a = rede::abrir(fonte, None)?;
-    a.corpo.take(32 * 1024 * 1024).read_to_string(&mut texto)?;
-    ler_lista(&texto, &a.url)
+    a.corpo.take(32 * 1024 * 1024).read_to_end(&mut texto)?;
+    ler_lista(&String::from_utf8_lossy(&texto), &a.url)
 }
 
 /// Escolhe a qualidade pela velocidade medida.
@@ -743,7 +758,6 @@ struct Textos {
 /// Quanto a legenda é lida à frente do vídeo.
 const ADIANTE: f64 = 20.0;
 
-/// Ids das trilhas de áudio separadas começam aqui.
 /// As línguas em lista separada recebem números a partir daqui.
 pub(super) const ID_AUDIO: u32 = 0x1_0000;
 
@@ -1036,6 +1050,12 @@ impl Demux for Hls {
     }
 }
 
+/// Lê uma playlist qualquer, só para ver se ela não derruba nada.
+#[cfg(test)]
+pub(super) fn conferir(texto: &str) {
+    _ = ler_lista(texto, "https://h/a/l.m3u8");
+}
+
 /// Decifra tudo de uma vez; só para conferir a versão por pedaços nos testes.
 #[cfg(test)]
 fn decifrar(b: &mut [u8], k: [u8; 16], iv: [u8; 16]) -> &[u8] {
@@ -1112,6 +1132,14 @@ mod testes {
         assert!(l.segmentos[1].descontinuo);
         assert_eq!(l.segmentos[0].chave.as_ref().unwrap().iv.unwrap()[15], 1);
         assert!(ler_lista("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"", "h").is_err());
+        // Números absurdos não valem.
+        let l = ler_lista(
+            "#EXT-X-TARGETDURATION:inf\n#EXT-X-MEDIA-SEQUENCE:18446744073709551615\n#EXTINF:nan,\n#EXT-X-BYTERANGE:0@0\na.ts\n#EXTINF:-3,\n#EXT-X-BYTERANGE:18446744073709551615@9\nb.ts",
+            "https://h/l.m3u8",
+        )
+        .unwrap();
+        assert_eq!((l.alvo, l.segmentos[0].numero), (6.0, 0));
+        assert!(l.segmentos.iter().all(|s| s.duracao == 0.0 && s.faixa.is_none()));
     }
 
     #[test]
