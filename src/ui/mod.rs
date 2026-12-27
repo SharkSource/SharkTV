@@ -1,30 +1,38 @@
 //! A janela: guarda o estado, recebe as ações e escolhe o que mostrar.
 
 mod ajustes;
+mod apoio;
 mod cartoes;
 mod eventos;
 mod grade;
+mod gravacoes;
 mod paginas;
+mod sugestoes;
 mod tema;
 mod tocador;
 
 use crate::midia::{Botao, Midia};
 use crate::sistema::{self, Arquivo};
 use ajustes::Formulario;
+use apoio::Dormir;
 use cartoes::Capa;
+use gravacoes::Gravado;
 use nucleo::atualizacao::{self, Nova};
 use nucleo::biblioteca::{self, Conteudo, Parte, Titulo};
-use nucleo::dados::{Dados, Favorito, Legenda, Lista};
+use nucleo::dados::{Dados, Favorito, Legenda, Lista, Marcado};
 use nucleo::formato::acervo::{Destaque, Detalhes, Episodio, Fichas, TipoTitulo, Versao, marca};
 use nucleo::formato::catalogo::{CATEGORIAS, Radio};
 use nucleo::formato::guia::Guia;
 use nucleo::formato::{Canal, normalizar};
 use nucleo::jogos::{self, Jogo};
-use nucleo::notas::{self, Info, Obra, Pessoa, Procurado};
+use nucleo::legendas::Achada;
+use nucleo::notas::{self, Info, Obra, Pessoa, Procurado, Sobre};
+use nucleo::player::{Fala, Gravacao};
 use nucleo::relacionados::{self, Alvo};
+use nucleo::trechos::Trecho;
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -67,12 +75,13 @@ pub enum Pagina {
     Busca,
     /// Fileiras do Início abertas por inteiro.
     Continuar,
+    ParaVoce,
     Destaque(usize),
 }
 
 impl Pagina {
     fn volta_ao_inicio(self) -> bool {
-        matches!(self, Self::Continuar | Self::Destaque(_))
+        matches!(self, Self::Continuar | Self::ParaVoce | Self::Destaque(_))
     }
 }
 
@@ -152,7 +161,19 @@ pub enum Acao {
     Nota(usize),
     Ordem(usize),
     AbrirFormulario(bool),
-    VerGuia(bool),
+    /// Canais, guia ou gravações.
+    AbaVivo(usize),
+    Marcar(Marcado),
+    /// Canal e começo do programa.
+    Desmarcar(String, i64),
+    PararGravacao(u32),
+    AbrirGravado(PathBuf),
+    PastaDeGravacoes,
+    /// Minutos guardados do canal ao vivo.
+    ReverCanal(u16),
+    PularAberturas(bool),
+    ChaveSubdl(String),
+    GuardarChaveSubdl,
     /// Começo da grade em segundos desde 1970; 0 segue o relógio.
     HoraDoGuia(i64),
     AbaEventos(usize),
@@ -222,6 +243,23 @@ pub enum Message {
     Tique,
     Guardar,
     Pular,
+    /// O número é o do vídeo que pediu; se ele já mudou, a resposta não serve.
+    Trechos(u32, Vec<Trecho>),
+    Fronteira,
+    Contagem,
+    Provada(u32),
+    Dormir,
+    Achadas(u32, std::result::Result<Vec<Achada>, String>),
+    Falas(u32, String, std::result::Result<Vec<Fala>, String>),
+    /// Uma gravação terminou ou andou.
+    Gravacoes,
+    /// Hora de conferir os programas marcados.
+    Marcados,
+    /// Clique no aviso do Windows, com o canal.
+    DoAviso(String),
+    Sugestoes(u32, Vec<Vec<Obra>>),
+    /// Título, temporada e os episódios dela.
+    Sobre(u32, u16, Vec<Sobre>),
 }
 
 pub type Enviar = LocalSender<Message>;
@@ -270,6 +308,8 @@ pub struct Detalhe {
     /// Da lista do usuário.
     colecao: Vec<Capa>,
     parecidos: Vec<Capa>,
+    /// Nomes e resumos por temporada; vazio enquanto não chegam.
+    sobre: HashMap<u16, Vec<Sobre>>,
 }
 
 /// Página aberta de uma pessoa do elenco.
@@ -321,6 +361,29 @@ impl Detalhe {
         self.todos().iter().find(|e| (e.temporada, e.numero) == onde)
     }
 
+    /// Nome e resumo do TMDB, só se a temporada da lista tem a mesma numeração.
+    fn sobre(&self, (temporada, numero): (u16, u16)) -> Option<&Sobre> {
+        let v = self.sobre.get(&temporada)?;
+        let ultimo = |n: Option<u16>| n.unwrap_or(0);
+        let serve =
+            ultimo(self.episodios(temporada).map(|e| e.numero).max()) <= ultimo(v.iter().map(|s| s.numero).max());
+        v.iter().find(|s| serve && s.numero == numero)
+    }
+
+    /// O nome da lista ou, se ela só traz o número, o do TMDB.
+    fn nome_do_episodio(&self, onde: (u16, u16)) -> Option<&str> {
+        let da_lista = self.episodio(onde).map_or("", |e| e.nome.as_str());
+        let generico = |n: &str| {
+            let n = normalizar(n);
+            let resto = n.trim_start_matches("episodio").trim_start_matches("ep").trim();
+            resto.chars().all(|c| c.is_ascii_digit() || c == ' ')
+        };
+        if !generico(da_lista) {
+            return Some(da_lista);
+        }
+        self.sobre(onde).map(|s| s.nome.as_str()).filter(|n| !generico(n))
+    }
+
     fn versoes(&self) -> Vec<&'static str> {
         let nomes = |v: &[Versao]| v.iter().map(|v| v.nome).collect::<Vec<_>>();
         match &self.conteudo {
@@ -366,7 +429,7 @@ pub struct Janela {
     radios: Rc<Vec<Radio>>,
     titulos: Rc<Vec<Titulo>>,
     guia: Rc<Guia>,
-    fichas: Rc<Fichas>,
+    fichas: Arc<Fichas>,
     detalhes: Rc<Detalhes>,
     destaques: Vec<(String, Vec<Destaque>)>,
     avisos: Vec<(InfoBarSeverity, String)>,
@@ -399,13 +462,29 @@ pub struct Janela {
     aba: usize,
     filtro_favoritos: String,
     ordem_favoritos: usize,
-    guia_aberto: bool,
+    aba_vivo: usize,
     guia_inicio: i64,
     eventos: Eventos,
     formulario: Formulario,
     /// Formulário de lista à vista, mesmo com listas já cadastradas.
     adicionando: bool,
     chave: String,
+    chave_subdl: String,
+
+    /// Recomendados, e de quais títulos e lista eles saíram.
+    para_voce: Vec<Capa>,
+    semeado: Option<(Vec<(TipoTitulo, String)>, usize)>,
+    sugerindo: u32,
+
+    /// Em andamento.
+    gravacoes: Vec<(u32, Arc<Gravacao>)>,
+    gravados: Vec<Gravado>,
+    _gravacoes: Option<ComponentTimer>,
+    _marcados: Option<ComponentTimer>,
+    dormir: Option<Dormir>,
+    _dormir: Option<ComponentTimer>,
+    /// Fontes que falharam há pouco.
+    falhas: HashMap<u64, Instant>,
 
     novidade: Novidade,
     /// "Agora não": some da frente, mas continua em Ajustes.
@@ -440,7 +519,7 @@ impl Component for Janela {
             radios: Rc::default(),
             titulos: Rc::default(),
             guia: Rc::default(),
-            fichas: Rc::default(),
+            fichas: Arc::default(),
             detalhes: Rc::default(),
             destaques: Vec::new(),
             avisos: Vec::new(),
@@ -468,12 +547,23 @@ impl Component for Janela {
             aba: 0,
             filtro_favoritos: String::new(),
             ordem_favoritos: 0,
-            guia_aberto: false,
+            aba_vivo: 0,
             guia_inicio: 0,
             eventos: Eventos::default(),
             formulario: Formulario::default(),
             adicionando: false,
             chave: String::new(),
+            chave_subdl: String::new(),
+            para_voce: Vec::new(),
+            semeado: None,
+            sugerindo: 0,
+            gravacoes: Vec::new(),
+            gravados: Vec::new(),
+            _gravacoes: None,
+            _marcados: None,
+            dormir: None,
+            _dormir: None,
+            falhas: HashMap::new(),
             novidade: Novidade::default(),
             adiada: false,
             proxima_consulta: Instant::now(),
@@ -492,6 +582,7 @@ impl Component for Janela {
             _minuto: Some(context.set_timeout(MINUTO, Message::Minuto)),
         };
         j.chave.clone_from(&j.dados.chave_tmdb);
+        j.chave_subdl.clone_from(&j.dados.chave_subdl);
         _ = context.run_window(|w| {
             sistema::por_icone(w.as_raw());
             Message::Pronta(w.as_raw() as isize)
@@ -515,6 +606,12 @@ impl Component for Janela {
                 | Message::Tique
                 | Message::Guardar
                 | Message::Pular
+                | Message::Trechos(..)
+                | Message::Fronteira
+                | Message::Contagem
+                | Message::Provada(_)
+                | Message::Achadas(..)
+                | Message::Falas(..)
                 | Message::Midia(_)
                 | Message::Acao(Acao::Player(_))
                 | Message::Digitou(_)
@@ -525,13 +622,19 @@ impl Component for Janela {
         }
         match m {
             Message::Acao(a) => self.agir(a, context),
-            Message::Parte(n, p) if n == self.carga => self.receber(p),
+            Message::Parte(n, p) if n == self.carga => self.receber(p, context),
             Message::Parte(..) => {}
-            Message::Carregou(n) if n == self.carga => self.carregando = false,
+            Message::Carregou(n) if n == self.carga => {
+                self.carregando = false;
+                self.conferir_marcados(context);
+            }
             Message::Carregou(_) | Message::Nada => {}
             Message::Tamanho(l, a) => (self.largura, self.altura) = (l, a),
             Message::Esquema(e) => self.esquema = e,
-            Message::Pronta(h) => self.janela = h,
+            Message::Pronta(h) => {
+                self.janela = h;
+                self.conferir_marcados(context);
+            }
             Message::Digitou(t) => {
                 // O campo também avisa quando o próprio app muda o texto.
                 if t != self.busca {
@@ -550,6 +653,8 @@ impl Component for Janela {
                     self.buscar_placares(context);
                 }
                 self.procurar_versao(false, context);
+                // O computador pode ter dormido, e os outros timers, com ele.
+                self.conferir_marcados(context);
             }
             Message::Conteudo(id, c) => {
                 if let Some(d) = achar_detalhe(&mut self.detalhe, &mut self.passos, id) {
@@ -572,6 +677,7 @@ impl Component for Janela {
                         self.tocar_titulo(episodio, continuar, context);
                     }
                 }
+                self.buscar_episodios(id, context);
             }
             Message::Arquivo(c) => {
                 if let Some(c) = c {
@@ -588,6 +694,8 @@ impl Component for Janela {
                         self.relacionar(id);
                     }
                 }
+                self.buscar_episodios(id, context);
+                self.buscar_trechos(context);
             }
             Message::Obras(id, o) => {
                 let antes = self.passos.iter_mut().filter_map(|p| match p {
@@ -633,7 +741,31 @@ impl Component for Janela {
             Message::Esconder => self.esconder_controles(),
             Message::Tique => self.tique(context),
             Message::Guardar => self.guardar_ponto(context),
-            Message::Pular => self.pular(),
+            Message::Pular => self.pular(context),
+            Message::Trechos(vez, v) => self.trechos_chegaram(vez, v, context),
+            Message::Fronteira => self.acertar_trecho(context),
+            Message::Contagem => self.contar(context),
+            Message::Provada(vez) => self.fonte_provada(vez),
+            Message::Dormir => self.hora_de_dormir(),
+            Message::Achadas(vez, r) => self.legendas_chegaram(vez, r),
+            Message::Falas(vez, nome, r) => self.falas_chegaram(vez, nome, r),
+            Message::Gravacoes => self.gravacoes_mudaram(context),
+            Message::Marcados => self.conferir_marcados(context),
+            Message::DoAviso(canal) => {
+                sistema::trazer(self.janela);
+                self.agir(Acao::Assistir(canal), context);
+            }
+            Message::Sugestoes(n, v) if n == self.sugerindo => self.montar_sugestoes(v),
+            Message::Sugestoes(..) => {}
+            Message::Sobre(id, temporada, v) => {
+                if let Some(d) = achar_detalhe(&mut self.detalhe, &mut self.passos, id) {
+                    d.sobre.insert(temporada, v);
+                }
+            }
+        }
+        let no_inicio = self.pagina == Pagina::Inicio && self.detalhe.is_none() && self.player.is_none();
+        if no_inicio && !so_player && !self.carregando {
+            self.recomendar(context);
         }
     }
 
@@ -661,7 +793,7 @@ impl Component for Janela {
         context.on_window_size(context.callback(|t: WindowSize| Message::Tamanho(t.width, t.height)));
         context.on_color_scheme(context.callback(Message::Esquema));
 
-        let cheia = video.is_some_and(|p| p.cheia);
+        let cheia = video.is_some_and(|p| p.cheia || p.pequena);
         let mut camadas = Vec::new();
         if !cheia {
             camadas.push(keyed("barra", self.barra_de_titulo(video.is_some(), &e)));
@@ -886,6 +1018,10 @@ impl Janela {
                 if p == Pagina::Eventos {
                     self.buscar_placares(context);
                 }
+                if p == Pagina::Vivo && self.aba_vivo == 2 {
+                    self.ler_gravados();
+                }
+                self.acompanhar_gravacoes(context);
             }
             Acao::Voltar => {
                 if self.player.as_ref().is_some_and(|p| p.tela.is_some()) {
@@ -930,7 +1066,7 @@ impl Janela {
             Acao::Esquecer(tipo, nome) => self.mudar_dados(|d| d.esquecer(tipo, &nome)),
             Acao::Assistir(nome) => {
                 if let Some(c) = self.canais.iter().find(|c| c.nome == nome).cloned() {
-                    self.mudar_dados(|d| d.ultimo_canal = Some(nome));
+                    self.mudar_dados(|d| d.marcar_canal(&nome));
                     self.tocar(Item::Canal(c), 0, context);
                 }
             }
@@ -970,7 +1106,40 @@ impl Janela {
                 self.adicionando = sim;
                 self.formulario = Formulario::default();
             }
-            Acao::VerGuia(sim) => self.guia_aberto = sim,
+            Acao::AbaVivo(i) => {
+                self.aba_vivo = i;
+                if i == 2 {
+                    self.ler_gravados();
+                }
+                self.acompanhar_gravacoes(context);
+            }
+            Acao::Marcar(m) => self.marcar(m, context),
+            Acao::Desmarcar(canal, inicio) => {
+                self.mudar_dados(|d| d.desmarcar(&canal, inicio));
+                self.conferir_marcados(context);
+            }
+            Acao::PararGravacao(id) => self.parar_gravacao(id),
+            Acao::AbrirGravado(c) => self.abrir_gravado(c, context),
+            Acao::PastaDeGravacoes => sistema::abrir_pasta(&sistema::pasta_de_gravacoes()),
+            Acao::ReverCanal(m) => self.mudar_dados(|d| d.rever_canal = m),
+            Acao::PularAberturas(sim) => {
+                if sim != self.dados.pular_aberturas {
+                    self.mudar_dados(|d| d.pular_aberturas = sim);
+                }
+            }
+            Acao::ChaveSubdl(t) => self.chave_subdl = t,
+            Acao::GuardarChaveSubdl => {
+                let chave = self.chave_subdl.trim().to_string();
+                self.recado(
+                    if chave.is_empty() {
+                        "Chave do SubDL apagada."
+                    } else {
+                        "Chave do SubDL guardada."
+                    }
+                    .into(),
+                );
+                self.mudar_dados(|d| d.chave_subdl = chave);
+            }
             Acao::HoraDoGuia(t) => self.guia_inicio = t,
             Acao::AbaEventos(i) => self.eventos.aba = i,
             Acao::SoMeusCanais(sim) => self.eventos.todos = !sim,
@@ -1031,6 +1200,8 @@ impl Janela {
             Acao::Temporada(t) => {
                 if let Some(d) = &mut self.detalhe {
                     d.temporada = t;
+                    let id = d.id;
+                    self.buscar_episodios(id, context);
                 }
             }
             Acao::Formulario(f) => self.formulario = f,
@@ -1068,6 +1239,8 @@ impl Janela {
             Acao::LimparHistorico => self.mudar_dados(|d| {
                 d.continuar.clear();
                 d.ultimo_canal = None;
+                d.canal_anterior = None;
+                d.fontes_boas.clear();
             }),
             Acao::ProcurarVersao => self.procurar_versao(true, context),
             Acao::Instalar => self.atualizar_app(context),
@@ -1172,8 +1345,8 @@ impl Janela {
             return;
         };
         match r {
-            // Instalar fecha o app: com um vídeo aberto, quem decide a hora é o usuário.
-            Ok(c) if self.player.is_some() => self.novidade = Novidade::Pronta(n, c),
+            // Instalar fecha o app: com um vídeo aberto ou uma gravação, quem decide a hora é o usuário.
+            Ok(c) if self.player.is_some() || !self.gravacoes.is_empty() => self.novidade = Novidade::Pronta(n, c),
             Ok(c) => self.instalar(&c),
             Err(e) => {
                 self.novidade = Novidade::Nova(n);
@@ -1236,7 +1409,7 @@ impl Janela {
             self.radios = Rc::default();
             self.titulos = Rc::default();
             self.guia = Rc::default();
-            self.fichas = Rc::default();
+            self.fichas = Arc::default();
             self.detalhes = Rc::default();
             self.destaques.clear();
             self.arrumar();
@@ -1248,7 +1421,7 @@ impl Janela {
         if !tem_saimo {
             self.radios = Rc::default();
             self.guia = Rc::default();
-            self.fichas = Rc::default();
+            self.fichas = Arc::default();
             self.detalhes = Rc::default();
             self.destaques.clear();
         }
@@ -1259,11 +1432,14 @@ impl Janela {
         });
     }
 
-    fn receber(&mut self, p: Parte) {
+    fn receber(&mut self, p: Parte, context: &ComponentContext<Self>) {
         match p {
             Parte::Canais(c) => self.canais = Rc::new(c),
             Parte::Radios(r) => self.radios = Rc::new(r),
-            Parte::Titulos(t) => self.titulos = Rc::new(t),
+            Parte::Titulos(t) => {
+                self.titulos = Rc::new(t);
+                self.acertar_nomes();
+            }
             Parte::Guia(g) => {
                 self.guia = Rc::new(g);
                 self.arrumar_jogos();
@@ -1273,7 +1449,12 @@ impl Janela {
                 self.destaques = d;
                 return;
             }
-            Parte::Fichas(f) => self.fichas = Rc::new(f),
+            Parte::Fichas(f) => {
+                self.fichas = f;
+                if let Some(id) = self.detalhe.as_ref().map(|d| d.id) {
+                    self.buscar_episodios(id, context);
+                }
+            }
             Parte::Detalhes(d) => self.detalhes = Rc::new(d),
             Parte::Aviso(a) => {
                 self.avisar(a);
@@ -1281,6 +1462,57 @@ impl Janela {
             }
         }
         self.arrumar();
+    }
+
+    /// O que foi guardado com o nome de uma versão repetida passa para o do título em que ela está.
+    fn acertar_nomes(&mut self) {
+        let d = &self.dados;
+        let mut usados: HashSet<(bool, &str)> = HashSet::new();
+        usados.extend(d.continuar.iter().map(|p| (p.tipo.eh_serie(), p.titulo.as_str())));
+        usados.extend(d.vistos.iter().map(|v| (v.serie, v.titulo.as_str())));
+        usados.extend(d.favoritos.iter().filter_map(|f| match f.grupo {
+            nucleo::dados::Grupo::Titulo(t) => Some((t.eh_serie(), f.nome.as_str())),
+            _ => None,
+        }));
+        for t in self.titulos.iter() {
+            usados.remove(&t.chave());
+        }
+        if usados.is_empty() {
+            return;
+        }
+        let mut trocas = Vec::new();
+        for t in self.titulos.iter() {
+            let serie = t.tipo.eh_serie();
+            for a in t.apelidos().filter(|a| usados.contains(&(serie, *a))) {
+                trocas.push((serie, a.to_string(), t.nome.to_string()));
+            }
+        }
+        if !trocas.is_empty() {
+            self.mudar_dados(|d| trocas.iter().for_each(|(serie, de, para)| d.renomear(*serie, de, para)));
+        }
+    }
+
+    /// Nomes e resumos da temporada aberta.
+    fn buscar_episodios(&mut self, id: u32, context: &ComponentContext<Self>) {
+        let chave = self.dados.chave_tmdb.clone();
+        let Some(d) = achar_detalhe(&mut self.detalhe, &mut self.passos, id) else {
+            return;
+        };
+        if chave.is_empty() || d.todos().is_empty() || d.sobre.contains_key(&d.temporada) {
+            return;
+        }
+        let Some(codigo) = self.fichas.codigo(d.capa.tipo, &d.capa.nome).or(d.info.codigo) else {
+            return;
+        };
+        let temporada = d.temporada;
+        d.sobre.insert(temporada, Vec::new());
+        context.spawn_background(move |_| {
+            Message::Sobre(
+                id,
+                temporada,
+                notas::temporada(codigo, temporada, &chave).unwrap_or_default(),
+            )
+        });
     }
 
     /// Refaz filtros e busca sobre o acervo novo.
@@ -1434,11 +1666,8 @@ impl Janela {
     }
 
     fn abrir_titulo(&mut self, tipo: TipoTitulo, nome: String, context: &ComponentContext<Self>) {
-        let t = self
-            .titulos
-            .iter()
-            .find(|t| t.chave() == (tipo.eh_serie(), nome.as_str()))
-            .cloned();
+        let t = biblioteca::achar(&self.titulos, tipo, &nome).cloned();
+        let nome = t.as_ref().map_or(nome, |t| t.nome.to_string());
         self.pedidos += 1;
         let id = self.pedidos;
         let mut d = Detalhe {
@@ -1459,6 +1688,7 @@ impl Janela {
             respondido: self.dados.chave_tmdb.is_empty(),
             colecao: Vec::new(),
             parecidos: Vec::new(),
+            sobre: HashMap::new(),
         };
         let procurado = Procurado {
             codigo: self.fichas.codigo(tipo, &d.capa.nome),
@@ -1571,10 +1801,12 @@ impl Janela {
     }
 }
 
-/// Fechar a janela no meio de um filme também guarda o ponto.
+/// Fechar a janela no meio de um filme também guarda o ponto, e as gravações são encerradas em ordem.
 impl Drop for Janela {
     fn drop(&mut self) {
         self.salvar_ponto();
+        self.gravacoes.iter().for_each(|g| g.1.parar());
+        self.gravacoes.iter().for_each(|g| g.1.esperar(Duration::from_secs(5)));
     }
 }
 

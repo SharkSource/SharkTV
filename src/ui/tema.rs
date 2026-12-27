@@ -94,6 +94,15 @@ pub mod glifo {
     pub const ANEL: &str = "\u{EA3A}";
     pub const ANEL_VISTO: &str = "\u{EC61}";
     pub const ESTRELA: &str = "\u{E735}";
+    pub const GRAVAR: &str = "\u{E7C8}";
+    pub const PARAR: &str = "\u{E71A}";
+    pub const SINO: &str = "\u{EA8F}";
+    pub const LUA: &str = "\u{E708}";
+    pub const LUA_CHEIA: &str = "\u{F0CE}";
+    pub const JANELINHA: &str = "\u{EE49}";
+    pub const VOLTA_GRANDE: &str = "\u{E8A7}";
+    pub const PULAR: &str = "\u{E893}";
+    pub const ULTIMO: &str = "\u{E81C}";
 }
 
 pub fn texto(t: impl AsRef<str>, tamanho: f64) -> TextBlock {

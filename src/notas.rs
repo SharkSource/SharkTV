@@ -147,6 +147,46 @@ pub fn obras_de(pessoa: u32, chave: &str) -> io::Result<Vec<Obra>> {
         .collect())
 }
 
+/// Nome e resumo de um episódio.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Sobre {
+    #[serde(rename = "episode_number")]
+    pub numero: u16,
+    #[serde(rename = "name", deserialize_with = "ou_vazio")]
+    pub nome: String,
+    #[serde(rename = "overview", deserialize_with = "ou_vazio")]
+    pub resumo: String,
+    /// Em minutos; 0 quando não se sabe.
+    #[serde(rename = "runtime", deserialize_with = "ou_vazio")]
+    pub duracao: u16,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Temporada {
+    #[serde(deserialize_with = "ou_vazio")]
+    episodes: Vec<Sobre>,
+}
+
+/// Os episódios de uma temporada, em português.
+pub fn temporada(serie: u32, numero: u16, chave: &str) -> io::Result<Vec<Sobre>> {
+    let r: Temporada = consultar(&format!("tv/{serie}/season/{numero}?language=pt-BR"), chave.trim())?;
+    Ok(r.episodes)
+}
+
+/// Os títulos que o TMDB recomenda a quem viu este.
+pub fn recomendados(p: &Procurado, chave: &str) -> io::Result<Vec<Obra>> {
+    let chave = chave.trim();
+    let codigo = match p.codigo {
+        Some(c) => Some(c),
+        None => pelo_nome(p, chave)?,
+    };
+    let Some(c) = codigo else { return Ok(Vec::new()) };
+    let r = tmdb(c, p.serie, chave)?;
+    Ok(r.recomendados.into_iter().map(|c| c.obra(p.serie)).collect())
+}
+
 fn colecao(codigo: u32, chave: &str) -> io::Result<(String, Vec<Obra>)> {
     let mut r: Colecao = consultar(&format!("collection/{codigo}?language=pt-BR"), chave)?;
     // As que ainda não têm data vão para o fim.

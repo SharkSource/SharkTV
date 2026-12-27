@@ -108,6 +108,36 @@ pub struct Dados {
     pub chave_tmdb: String,
     /// Consulta o GitHub ao abrir e uma vez por dia.
     pub procurar_versao: bool,
+    /// O canal visto antes do último, para alternar entre os dois.
+    pub canal_anterior: Option<String>,
+    /// Minutos do canal ao vivo guardados em disco; 0 desliga.
+    pub rever_canal: u16,
+    pub pular_aberturas: bool,
+    /// Chave do SubDL do próprio usuário. Também fica fora da cópia em arquivo.
+    pub chave_subdl: String,
+    /// Programas e jogos com aviso ou gravação marcada.
+    pub marcados: Vec<Marcado>,
+    /// Do título ou canal, a fonte que tocou bem por último. São só resumos dos nomes e endereços.
+    pub fontes_boas: Vec<(u64, u64)>,
+}
+
+/// Programa marcado no guia ou jogo marcado em Eventos.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marcado {
+    pub canal: String,
+    pub nome: String,
+    /// Em segundos desde 1970.
+    pub inicio: i64,
+    pub fim: i64,
+    /// Grava em vez de só avisar.
+    pub gravar: bool,
+}
+
+/// Número que resume um texto, para lembrar dele sem guardá-lo.
+pub fn resumo(t: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    t.hash(&mut h);
+    h.finish()
 }
 
 impl Default for Dados {
@@ -124,11 +154,18 @@ impl Default for Dados {
             legenda: Legenda::default(),
             chave_tmdb: String::new(),
             procurar_versao: true,
+            canal_anterior: None,
+            rever_canal: 30,
+            pular_aberturas: false,
+            chave_subdl: String::new(),
+            marcados: Vec::new(),
+            fontes_boas: Vec::new(),
         }
     }
 }
 
 const MAXIMO_CONTINUAR: usize = 40;
+const MAXIMO_FONTES: usize = 500;
 /// Menos que isto foi só uma espiada, em segundos.
 const MINIMO_CONTINUAR: u32 = 10;
 
@@ -197,10 +234,79 @@ impl Dados {
         }
     }
 
+    /// Anota o canal visto agora; o de antes fica à mão para voltar.
+    pub fn marcar_canal(&mut self, nome: &str) {
+        if self.ultimo_canal.as_deref() != Some(nome) {
+            self.canal_anterior = self.ultimo_canal.replace(nome.into());
+        }
+    }
+
+    /// Marca um programa; com aviso e gravação no mesmo horário, fica o último pedido.
+    pub fn marcar(&mut self, m: Marcado) {
+        self.desmarcar(&m.canal, m.inicio);
+        self.marcados.push(m);
+        self.marcados.sort_by_key(|m| m.inicio);
+    }
+
+    pub fn desmarcar(&mut self, canal: &str, inicio: i64) {
+        self.marcados.retain(|m| m.canal != canal || m.inicio != inicio);
+    }
+
+    pub fn marcado(&self, canal: &str, inicio: i64) -> Option<&Marcado> {
+        self.marcados.iter().find(|m| m.canal == canal && m.inicio == inicio)
+    }
+
+    /// A fonte que funcionou da última vez, se ainda está entre estas.
+    pub fn fonte_boa(&self, quem: &str, fontes: &[Fonte]) -> Option<usize> {
+        let quem = resumo(quem);
+        let boa = self.fontes_boas.iter().find(|f| f.0 == quem)?.1;
+        fontes.iter().position(|f| resumo(&f.url) == boa)
+    }
+
+    /// `true` quando mudou alguma coisa.
+    pub fn guardar_fonte(&mut self, quem: &str, url: &str) -> bool {
+        let nova = (resumo(quem), resumo(url));
+        if self.fontes_boas.contains(&nova) {
+            return false;
+        }
+        self.fontes_boas.retain(|f| f.0 != nova.0);
+        self.fontes_boas.insert(0, nova);
+        self.fontes_boas.truncate(MAXIMO_FONTES);
+        true
+    }
+
+    /// Um título guardado com o nome de uma das versões passa para o nome da lista.
+    pub fn renomear(&mut self, serie: bool, de: &str, para: &str) {
+        for f in &mut self.favoritos {
+            if f.nome == de && matches!(f.grupo, Grupo::Titulo(t) if t.eh_serie() == serie) {
+                f.nome = para.into();
+            }
+        }
+        let mut vistos = HashSet::new();
+        self.favoritos
+            .retain(|f| !matches!(f.grupo, Grupo::Titulo(t) if !vistos.insert((t.eh_serie(), f.nome.clone()))));
+        for p in &mut self.continuar {
+            if p.titulo == de && p.tipo.eh_serie() == serie {
+                p.titulo = para.into();
+            }
+        }
+        // Se as duas versões foram começadas, vale a mais recente.
+        let mut vistos = HashSet::new();
+        self.continuar
+            .retain(|p| vistos.insert((p.tipo.eh_serie(), p.titulo.clone())));
+        for v in &mut self.vistos {
+            if v.titulo == de && v.serie == serie {
+                v.titulo = para.into();
+            }
+        }
+    }
+
     /// Texto para levar a outro computador. Sai sem cifra, porque a do Windows só abre neste.
     pub fn exportar(&self) -> io::Result<String> {
         let dados = Self {
             chave_tmdb: String::new(),
+            chave_subdl: String::new(),
+            fontes_boas: Vec::new(),
             ..self.clone()
         };
         Ok(serde_json::to_string_pretty(&Copia { sharktv: 1, dados })?)
@@ -233,6 +339,11 @@ impl Dados {
         for v in c.dados.vistos {
             if !self.vistos.contains(&v) {
                 self.vistos.push(v);
+            }
+        }
+        for m in c.dados.marcados {
+            if self.marcado(&m.canal, m.inicio).is_none() {
+                self.marcar(m);
             }
         }
         self.ultimo_canal = self.ultimo_canal.take().or(c.dados.ultimo_canal);
@@ -370,6 +481,47 @@ mod testes {
     }
 
     #[test]
+    fn nomes_canais_e_fontes() {
+        let mut d = Dados::default();
+        for c in ["A", "A", "B", "A"] {
+            d.marcar_canal(c);
+        }
+        assert_eq!(
+            (d.ultimo_canal.as_deref(), d.canal_anterior.as_deref()),
+            (Some("A"), Some("B"))
+        );
+
+        let filme = |nome: &str| Favorito {
+            grupo: Grupo::Titulo(TipoTitulo::Filme),
+            nome: nome.into(),
+            ano: String::new(),
+            capa: None,
+        };
+        d.favoritos = vec![filme("X IV"), filme("X 4"), filme("Y")];
+        d.marcar_visto(TipoTitulo::Filme, "X IV", None, true);
+        d.renomear(false, "X IV", "X 4");
+        assert_eq!(d.favoritos.len(), 2);
+        assert!(d.eh_visto(TipoTitulo::Filme, "X 4", None));
+
+        let fontes = ["http://a", "http://b"].map(Fonte::nova);
+        assert_eq!(d.fonte_boa("t", &fontes), None);
+        assert!(d.guardar_fonte("t", "http://b") && !d.guardar_fonte("t", "http://b"));
+        assert_eq!(d.fonte_boa("t", &fontes), Some(1));
+        assert_eq!(d.fonte_boa("t", &fontes[..1]), None);
+
+        let m = |gravar| Marcado {
+            canal: "A".into(),
+            nome: "Jogo".into(),
+            inicio: 100,
+            fim: 200,
+            gravar,
+        };
+        d.marcar(m(false));
+        d.marcar(m(true));
+        assert!(d.marcados.len() == 1 && d.marcado("A", 100).is_some_and(|m| m.gravar));
+    }
+
+    #[test]
     fn copia_junta_sem_apagar() {
         let favorito = |nome: &str, tipo| Favorito {
             grupo: Grupo::Titulo(tipo),
@@ -379,6 +531,7 @@ mod testes {
         };
         let mut a = Dados {
             chave_tmdb: "segredo".into(),
+            chave_subdl: "segredo".into(),
             listas: vec![Lista::Link {
                 nome: "x".into(),
                 url: "http://x/a.m3u".into(),

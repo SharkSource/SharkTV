@@ -10,6 +10,7 @@ use nucleo::formato::acervo::{Destaque, TipoTitulo, marca};
 use nucleo::formato::normalizar;
 use nucleo::notas::{Falta, codificar};
 use std::rc::Rc;
+use std::sync::Arc;
 use windows_reactor::*;
 
 /// Cartões por fileira da página inicial, no máximo.
@@ -219,6 +220,7 @@ impl Janela {
         match &self.pagina {
             Pagina::Inicio => self.inicio(e),
             Pagina::Continuar => self.fileira_inteira("Continuar assistindo", self.continuar(), e),
+            Pagina::ParaVoce => self.fileira_inteira("Para você", self.para_voce.clone(), e),
             Pagina::Destaque(i) => match self.destaques.get(*i) {
                 Some((nome, itens)) => self.fileira_inteira(nome, itens.iter().map(capa_do_destaque).collect(), e),
                 None => self.vazia("Início"),
@@ -278,6 +280,15 @@ impl Janela {
                 "Continuar assistindo",
                 Some(Acao::Ir(Pagina::Continuar)),
                 &continuar,
+                e,
+            ));
+        }
+        if !self.para_voce.is_empty() {
+            v.push(self.fileira_de_capas(
+                "voce",
+                "Para você",
+                Some(Acao::Ir(Pagina::ParaVoce)),
+                &self.para_voce,
                 e,
             ));
         }
@@ -492,7 +503,7 @@ impl Janela {
     fn grade_de_capas(&self, itens: Vec<Capa>, e: &Enviar) -> View {
         let (n, l) = cartoes::colunas_capa(self.util());
         let c = cores(self.esquema);
-        let (fichas, dados, e) = (Rc::clone(&self.fichas), Rc::clone(&self.dados), e.clone());
+        let (fichas, dados, e) = (Arc::clone(&self.fichas), Rc::clone(&self.dados), e.clone());
         rolagem(
             cartoes::grade(self.versao, itens.len(), n, cartoes::altura_capa(l), move |i| {
                 cartoes::capa(&itens[i], &dados, &fichas, &c, &e)
@@ -518,28 +529,38 @@ impl Janela {
         let filtro = combo("Categoria", (240.0, 32.0), opcoes, atual, self.cabem(), e, move |i| {
             Acao::Categoria(i.checked_sub(1).map(|i| nomes[i].clone()).unwrap_or_default())
         });
-        if self.guia.vazio() {
-            return pagina(
-                "Ao vivo",
-                Some(filtro),
-                self.grade_canais(Rc::clone(&self.canais_vistos), e),
-            );
+        // Sem guia nesta lista, a aba dele não existe.
+        let aba = if self.aba_vivo == 1 && self.guia.vazio() {
+            0
+        } else {
+            self.aba_vivo
+        };
+        let gravando = self.gravacoes.len();
+        let mut abas = vec![("Canais".to_string(), 0)];
+        if !self.guia.vazio() {
+            abas.push(("Guia de programação".into(), 1));
+        }
+        abas.push((
+            if gravando > 0 {
+                format!("Gravações ({gravando} agora)")
+            } else {
+                "Gravações".into()
+            },
+            2,
+        ));
+        let abas = pilulas(
+            abas.into_iter()
+                .map(|(nome, i)| (nome, i == aba, ao(e, Acao::AbaVivo(i))))
+                .collect(),
+        );
+        if aba == 2 {
+            return self.pagina_de_gravacoes(abas.into(), e);
         }
         let filtros = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(16.0)
-            .children((
-                pilulas(vec![
-                    ("Canais".into(), !self.guia_aberto, ao(e, Acao::VerGuia(false))),
-                    (
-                        "Guia de programação".into(),
-                        self.guia_aberto,
-                        ao(e, Acao::VerGuia(true)),
-                    ),
-                ]),
-                filtro,
-            ));
-        let (chave, corpo) = if self.guia_aberto {
+            .children((abas, filtro));
+        let (chave, corpo) = if aba == 1 {
             ("guia", self.grade_do_guia(e))
         } else {
             ("canais", self.grade_canais(Rc::clone(&self.canais_vistos), e))
@@ -573,7 +594,7 @@ impl Janela {
         let (n, l) = cartoes::colunas_capa(self.util());
         let (titulos, fichas, dados, e) = (
             Rc::clone(&self.titulos),
-            Rc::clone(&self.fichas),
+            Arc::clone(&self.fichas),
             Rc::clone(&self.dados),
             e.clone(),
         );
@@ -1210,12 +1231,23 @@ impl Janela {
             .episodios(d.temporada)
             .map(|ep| {
                 let onde = (ep.temporada, ep.numero);
-                let nome = if ep.nome.is_empty() {
-                    format!("Episódio {}", ep.numero)
-                } else {
-                    ep.nome.clone()
-                };
+                let nome = d
+                    .nome_do_episodio(onde)
+                    .map_or_else(|| format!("Episódio {}", ep.numero), str::to_string);
+                let resumo = d.sobre(onde).map_or("", |s| s.resumo.as_str());
                 let mut meio = vec![keyed("nome", linha(&nome, CORPO))];
+                if !resumo.is_empty() {
+                    meio.push(keyed(
+                        "resumo",
+                        texto(resumo, LEGENDA)
+                            .foreground(c.fraco)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .text_trimming(TextTrimming::CharacterEllipsis)
+                            .max_lines(2)
+                            .max_width(820.0)
+                            .horizontal_alignment(HorizontalAlignment::Left),
+                    ));
+                }
                 if let Some((_, p)) = parou.filter(|p| p.0 == onde) {
                     meio.push(keyed(
                         "barra",
@@ -1231,7 +1263,8 @@ impl Janela {
                     ao(e, Acao::Visto(d.capa.tipo, d.capa.nome.clone(), Some(onde), !visto)),
                 );
                 let linha = Button::new()
-                    .height(52.0)
+                    .min_height(52.0)
+                    .padding(Thickness::xy(12.0, 8.0))
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .horizontal_content_alignment(HorizontalAlignment::Stretch)
                     .automation_name(&nome)
@@ -1244,7 +1277,7 @@ impl Janela {
                                 texto(ep.numero.to_string(), CORPO).foreground(c.fraco),
                                 StackPanel::new()
                                     .grid_column(1)
-                                    .spacing(8.0)
+                                    .spacing(if resumo.is_empty() { 8.0 } else { 4.0 })
                                     .vertical_alignment(VerticalAlignment::Center)
                                     .keyed_children(meio),
                                 icone(glifo::TOCAR, 14.0).grid_column(2),

@@ -1,9 +1,11 @@
 //! Jogos do dia em ordem de horário, com placar e o canal da lista que passa cada um.
 
+use super::gravacoes::{JOGO, menu_de_acoes, opcoes, sinal};
 use super::paginas::{carregando, pagina, recado, rolagem};
 use super::tema::*;
 use super::{Acao, Enviar, Janela, Message, ao};
 use crate::sistema;
+use nucleo::dados::{Dados, Marcado};
 use nucleo::jogos::{Jogo, Situacao, Time};
 use std::rc::Rc;
 use windows_reactor::*;
@@ -136,7 +138,44 @@ fn canais(j: &Jogo, c: &Cores, e: &Enviar) -> View {
         .into()
 }
 
-fn linha_do_jogo(j: &Jogo, c: &Cores, e: &Enviar) -> View {
+/// Sino dos jogos que ainda vêm: avisa ou grava pelo primeiro canal da lista que passa o jogo.
+fn lembrete(j: &Jogo, dados: &Dados, e: &Enviar) -> Option<View> {
+    let canal = j.canais.first().filter(|_| j.situacao == Situacao::Agendado)?;
+    let marcado = j.canais.iter().find_map(|c| dados.marcado(c, j.inicio));
+    let m = Marcado {
+        canal: marcado.map_or(canal, |m| &m.canal).clone(),
+        nome: format!("{} x {}", j.times[0].nome, j.times[1].nome),
+        inicio: j.inicio,
+        fim: j.inicio + JOGO,
+        gravar: false,
+    };
+    let nome = format!("Avisar ou gravar {}", m.nome);
+    let desenho = match marcado {
+        Some(m) => icone(sinal(m), 16.0).foreground(ThemeBrush::Accent),
+        None => icone(glifo::SINO, 16.0),
+    };
+    Some(
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .width(40.0)
+            .height(32.0)
+            .padding(0.0)
+            .automation_name(&nome)
+            .content(desenho)
+            .menu(menu_de_acoes(opcoes(&m, marcado), e))
+            .tooltip(match marcado {
+                Some(m) if m.gravar => "Vai ser gravado",
+                Some(_) => "Com aviso",
+                None => "Avisar ou gravar",
+            }),
+    )
+}
+
+fn linha_do_jogo(j: &Jogo, dados: &Dados, c: &Cores, e: &Enviar) -> View {
+    let mut botoes = vec![keyed("canais", canais(j, c, e))];
+    if let Some(b) = lembrete(j, dados, e) {
+        botoes.insert(0, keyed("lembrete", b));
+    }
     let quando: View = match j.situacao {
         // O minuto da partida, quando a ESPN o informa.
         Situacao::AoVivo if j.tempo.is_empty() => no_ar(sistema::hora(j.inicio), CORPO, c.vivo).into(),
@@ -161,10 +200,12 @@ fn linha_do_jogo(j: &Jogo, c: &Cores, e: &Enviar) -> View {
                         .spacing(4.0)
                         .vertical_alignment(VerticalAlignment::Center)
                         .children((partida(j, c), linha(&j.liga, LEGENDA).foreground(c.fraco))),
-                    Grid::new()
+                    StackPanel::new()
                         .grid_column(2)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
                         .vertical_alignment(VerticalAlignment::Center)
-                        .children((canais(j, c, e),)),
+                        .keyed_children(botoes),
                 )),
         )
         .into()
@@ -212,7 +253,7 @@ impl Janela {
             };
             recado("Nenhum jogo aqui", detalhe, &c)
         } else {
-            let (jogos, envio) = (Rc::clone(&ev.jogos), e.clone());
+            let (jogos, dados, envio) = (Rc::clone(&ev.jogos), Rc::clone(&self.dados), e.clone());
             rolagem(
                 ItemsRepeater::new()
                     .virtual_source(VirtualSource::new(
@@ -220,7 +261,7 @@ impl Janela {
                         linhas.len(),
                         |i| i,
                         move |i| match linhas[i] {
-                            Linha::Jogo(j) => linha_do_jogo(&jogos[j as usize], &c, &envio),
+                            Linha::Jogo(j) => linha_do_jogo(&jogos[j as usize], &dados, &c, &envio),
                             Linha::Grupo(nome) => texto(nome, CORPO)
                                 .font_weight(FontWeight::SEMI_BOLD)
                                 .margin(Thickness::new(0.0, if i == 0 { 0.0 } else { 20.0 }, 0.0, 8.0))

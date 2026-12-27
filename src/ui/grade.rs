@@ -1,10 +1,12 @@
 //! Guia de programação: canais nas linhas e horas nas colunas.
 
 use super::cartoes::logo;
+use super::gravacoes::{menu_de_acoes, opcoes, sinal};
 use super::paginas::rolagem;
 use super::tema::*;
 use super::{Acao, Enviar, Janela, ao};
 use crate::sistema;
+use nucleo::dados::Marcado;
 use nucleo::formato::guia::Programa;
 use nucleo::jogos;
 use std::rc::Rc;
@@ -120,7 +122,12 @@ impl Janela {
                 g.iter().any(|p| p.1 > de && p.0 < ate)
             })
             .collect();
-        let (canais, guia, envio) = (Rc::clone(&self.canais), Rc::clone(&self.guia), e.clone());
+        let (canais, guia, dados, envio) = (
+            Rc::clone(&self.canais),
+            Rc::clone(&self.guia),
+            Rc::clone(&self.dados),
+            e.clone(),
+        );
         let linhas = ItemsRepeater::new().virtual_source(VirtualSource::new(
             self.versao,
             com_guia.len(),
@@ -138,12 +145,29 @@ impl Janela {
                             let cabe = (t.1 - t.0) as f64 * por_segundo >= 72.0;
                             let nome = linha(if cabe { &p.2 } else { "" }, CORPO);
                             let horario = format!("{} – {}", sistema::hora(p.0), sistema::hora(p.1));
+                            let marcado = dados.marcado(&canal.nome, p.0);
                             let mut dica = format!("{}\n{horario}", p.2);
+                            if let Some(m) = marcado {
+                                dica.push_str(if m.gravar { " · vai gravar" } else { " · com aviso" });
+                            }
                             if !p.3.is_empty() {
                                 dica.push('\n');
                                 dica.push_str(&p.3);
                             }
-                            Button::new()
+                            let mut titulo = vec![keyed(
+                                "nome",
+                                if passando {
+                                    nome.font_weight(FontWeight::SEMI_BOLD)
+                                } else {
+                                    nome
+                                }
+                                .grid_column(1),
+                            )];
+                            if let Some(m) = marcado.filter(|_| cabe) {
+                                let g = icone(sinal(m), 12.0).margin(Thickness::new(0.0, 0.0, 8.0, 0.0));
+                                titulo.push(keyed("sinal", g));
+                            }
+                            let botao = Button::new()
                                 .style(if passando {
                                     ButtonStyle::Default
                                 } else {
@@ -155,21 +179,32 @@ impl Janela {
                                 .vertical_alignment(VerticalAlignment::Stretch)
                                 .horizontal_content_alignment(HorizontalAlignment::Left)
                                 .automation_name(format!("{}, {horario}, em {}", p.2, canal.nome))
-                                .on_click(ao(&envio, Acao::Assistir(canal.nome.clone())))
                                 .content(
                                     StackPanel::new()
                                         .vertical_alignment(VerticalAlignment::Center)
                                         .children((
-                                            if passando {
-                                                nome.font_weight(FontWeight::SEMI_BOLD)
-                                            } else {
-                                                nome
-                                            },
+                                            Grid::new()
+                                                .columns([GridLength::Auto, GridLength::STAR])
+                                                .keyed_children(titulo),
                                             linha(if cabe { horario.as_str() } else { "" }, LEGENDA)
                                                 .foreground(c.fraco),
                                         )),
-                                )
-                                .tooltip(dica)
+                                );
+                            if p.0 > agora {
+                                // O que ainda vem pode ser marcado; o resto abre o canal.
+                                let m = Marcado {
+                                    canal: canal.nome.clone(),
+                                    nome: p.2.clone(),
+                                    inicio: p.0,
+                                    fim: p.1,
+                                    gravar: false,
+                                };
+                                botao.menu(menu_de_acoes(opcoes(&m, marcado), &envio)).tooltip(dica)
+                            } else {
+                                botao
+                                    .on_click(ao(&envio, Acao::Assistir(canal.nome.clone())))
+                                    .tooltip(dica)
+                            }
                         }
                     };
                     keyed(i.to_string(), Grid::new().grid_column(i as i32).children((celula,)))

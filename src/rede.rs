@@ -197,7 +197,33 @@ pub struct Aberta {
     pub corpo: Box<dyn Read + Send>,
 }
 
+/// Endereço de um arquivo deste computador, como uma gravação.
+pub fn do_arquivo(caminho: &std::path::Path) -> Fonte {
+    Fonte::nova(format!("file:{}", caminho.display()))
+}
+
+fn abrir_arquivo(caminho: &str, faixa: Option<(u64, Option<u64>)>) -> io::Result<Aberta> {
+    // Um caminho de rede em uma lista faria o Windows se identificar a um servidor qualquer.
+    if caminho.starts_with(['\\', '/']) {
+        return Err(falha("só abre arquivos deste computador"));
+    }
+    let mut f = std::fs::File::open(caminho)?;
+    let tamanho = f.metadata()?.len();
+    let (de, ate) = faixa.unwrap_or_default();
+    f.seek(SeekFrom::Start(de))?;
+    let ate = ate.map_or(tamanho, |a| a + 1);
+    Ok(Aberta {
+        url: format!("file:{caminho}"),
+        tamanho: Some(tamanho),
+        parcial: true,
+        corpo: Box::new(f.take(ate.saturating_sub(de))),
+    })
+}
+
 pub fn abrir(fonte: &Fonte, faixa: Option<(u64, Option<u64>)>) -> io::Result<Aberta> {
+    if let Some(caminho) = fonte.url.strip_prefix("file:") {
+        return abrir_arquivo(caminho, faixa);
+    }
     let r = pedir(fonte, faixa, true)?;
     let cabecalho = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok());
     let parcial = r.status().as_u16() == 206;

@@ -1,6 +1,7 @@
 //! Junta tudo: uma thread lê a rede, uma cuida do vídeo e uma do som.
 //! O relógio segue o som; sem som, segue o tempo do computador.
 
+use super::antena::{Antena, sintonizar};
 use super::audio::Placa;
 use super::decod::{self, Som};
 use super::legenda::Fala;
@@ -43,12 +44,16 @@ pub struct Estado {
     pub posicao: Tempo,
     /// `None` em canais ao vivo.
     pub duracao: Option<Tempo>,
+    /// Em canais: o mais antigo que dá para rever e o ponto ao vivo.
+    pub janela: Option<(Tempo, Tempo)>,
     pub audios: Vec<Audio>,
     pub audio: Option<u32>,
     pub legendas: Vec<Audio>,
     pub legenda: Option<u32>,
     /// Fala que está na tela.
     pub texto: String,
+    /// Quanto as falas foram atrasadas (ou adiantadas, se negativo) pelo usuário.
+    pub atraso: Tempo,
     pub velocidade: f64,
     /// Tamanho da imagem, em pontos.
     pub imagem: (u32, u32),
@@ -58,6 +63,19 @@ pub struct Estado {
     pub quadros: u64,
     pub perdidos: u64,
 }
+
+/// O que tocar e como.
+pub struct Pedido {
+    pub fontes: Vec<Fonte>,
+    pub primeira: usize,
+    pub inicio: Tempo,
+    pub altura_maxima: u32,
+    /// Em canais, quanto guardar para rever; zero só deixa pausar por instantes.
+    pub canal: Option<Tempo>,
+}
+
+/// Número da legenda que veio de fora do vídeo.
+pub const EXTERNA: u32 = u32::MAX;
 
 type Avisar = Arc<dyn Fn() + Send + Sync>;
 
@@ -115,6 +133,20 @@ impl Player {
         self.mudar(|i| i.trocar_legenda = Some(id));
     }
 
+    /// Mostra falas de um arquivo, no lugar das do vídeo.
+    pub fn legenda_externa(&self, nome: String, falas: Vec<Fala>) {
+        self.mudar(|i| {
+            i.externa = Some((nome, falas));
+            i.somar_externa();
+            i.atraso = 0;
+            i.trocar_legenda = Some(Some(EXTERNA));
+        });
+    }
+
+    pub fn atrasar_legenda(&self, t: Tempo) {
+        self.mudar(|i| i.atraso = t.clamp(-60 * SEGUNDO, 60 * SEGUNDO));
+    }
+
     pub fn preencher(&self, sim: bool) {
         if let Some(t) = &self.tela {
             t.preencher(sim);
@@ -123,15 +155,16 @@ impl Player {
     }
 
     /// Toca a primeira fonte que funcionar, a partir de `inicio`.
-    pub fn tocar(&mut self, fontes: Vec<Fonte>, primeira: usize, inicio: Tempo, altura_maxima: u32) {
+    pub fn tocar(&mut self, p: Pedido) {
         self.parar();
         let n = Arc::new(Nucleo {
-            parar: AtomicBool::new(false),
+            parar: Arc::default(),
             interno: Mutex::new(Interno {
                 carregando: true,
                 fase_geral: Fase::Abrindo,
                 pedida: self.velocidade,
                 com_legenda: self.com_legenda,
+                fonte: p.primeira,
                 ..Interno::default()
             }),
             com_tela: self.tela.is_some(),
@@ -146,10 +179,7 @@ impl Player {
             _ = thread::Builder::new().name(nome.into()).stack_size(512 * 1024).spawn(f);
         };
         let (a, b, c) = (Arc::clone(&n), Arc::clone(&n), n);
-        criar(
-            "rede",
-            Box::new(move || rede(&a, &fontes, primeira, inicio, altura_maxima)),
-        );
+        criar("rede", Box::new(move || rede(&a, &p)));
         if let Some(tela) = self.tela.clone() {
             criar("video", Box::new(move || Video::novo(&b, &tela).rodar()));
         }
@@ -164,6 +194,7 @@ impl Player {
             let mut i = n.trancar();
             i.video = VecDeque::new();
             i.audio = VecDeque::new();
+            i.antena = None;
             drop(i);
             n.dados.notify_all();
             n.espaco.notify_all();
@@ -183,14 +214,21 @@ impl Player {
     pub fn pausar(&self, sim: bool) {
         self.mudar(|i| {
             i.pausado = sim;
+            if !sim && i.busca.is_none() {
+                // Ficou parado tanto tempo que este ponto já foi descartado.
+                let agora = i.relogio.agora();
+                if i.janela().is_some_and(|j| agora < j.0) {
+                    i.busca = Some(agora);
+                }
+            }
             i.atualizar_relogio();
         });
     }
 
     pub fn buscar(&self, t: Tempo) {
         self.mudar(|i| {
-            if let Some(d) = i.duracao {
-                i.busca = Some(t.clamp(0, (d - SEGUNDO).max(0)));
+            if i.duracao.is_some() || i.antena.is_some() {
+                i.busca = Some(i.limitar(t));
             }
         });
     }
@@ -314,12 +352,15 @@ struct Interno {
     erro: String,
     aviso: String,
     duracao: Option<Tempo>,
+    antena: Option<Arc<Antena>>,
     audios: Vec<Audio>,
     audio_atual: Option<u32>,
     legendas: Vec<Audio>,
     legenda: Option<u32>,
     com_legenda: bool,
     falas: VecDeque<Fala>,
+    externa: Option<(String, Vec<Fala>)>,
+    atraso: Tempo,
     texto: String,
     /// Velocidade escolhida; só vale em vídeos com fim.
     pedida: f64,
@@ -349,11 +390,13 @@ impl Interno {
                 _ => self.relogio.agora(),
             }),
             duracao: self.duracao,
+            janela: self.janela(),
             audios: self.audios.clone(),
             audio: self.audio_atual,
             legendas: self.legendas.clone(),
             legenda: self.legenda,
             texto: self.texto.clone(),
+            atraso: self.atraso,
             velocidade: self.relogio.velocidade,
             imagem: self.imagem,
             fonte: self.fonte,
@@ -361,6 +404,31 @@ impl Interno {
             quadros: self.quadros,
             perdidos: self.perdidos,
         }
+    }
+
+    fn janela(&self) -> Option<(Tempo, Tempo)> {
+        self.antena.as_ref()?.janela()
+    }
+
+    /// Dá para reler a partir de um ponto qualquer.
+    fn volta(&self) -> bool {
+        self.duracao.is_some() || self.antena.is_some()
+    }
+
+    fn limitar(&self, t: Tempo) -> Tempo {
+        match (self.duracao, self.janela()) {
+            (Some(d), _) => t.clamp(0, (d - SEGUNDO).max(0)),
+            (None, Some((a, b))) => t.clamp(a, b),
+            (None, None) => t,
+        }
+    }
+
+    fn somar_externa(&mut self) {
+        self.legendas.retain(|l| l.id != EXTERNA);
+        self.legendas.extend(self.externa.as_ref().map(|e| Audio {
+            id: EXTERNA,
+            nome: e.0.clone(),
+        }));
     }
 
     fn andando(&self) -> bool {
@@ -384,16 +452,29 @@ impl Interno {
 
     /// Fala do momento; `true` quando ela mudou.
     fn acertar_texto(&mut self, t: Tempo) -> bool {
-        if self.falas.is_empty() && self.texto.is_empty() {
-            return false;
-        }
-        self.falas.retain(|f| f.fim > t);
+        let t = t - self.atraso;
         let mut texto = String::new();
-        for f in self.falas.iter().filter(|f| f.inicio <= t) {
+        let mut juntar = |f: &Fala| {
             if !texto.is_empty() {
                 texto.push('\n');
             }
             texto.push_str(&f.texto);
+        };
+        match &self.externa {
+            Some((_, v)) if self.legenda == Some(EXTERNA) => {
+                let ate = v.partition_point(|f| f.inicio <= t);
+                v[ate.saturating_sub(8)..ate]
+                    .iter()
+                    .filter(|f| f.fim > t)
+                    .for_each(&mut juntar);
+            }
+            _ => {
+                if self.falas.is_empty() && self.texto.is_empty() {
+                    return false;
+                }
+                self.falas.retain(|f| f.fim > t);
+                self.falas.iter().filter(|f| f.inicio <= t).for_each(&mut juntar);
+            }
         }
         let mudou = texto != self.texto;
         self.texto = texto;
@@ -471,7 +552,7 @@ impl Interno {
 }
 
 struct Nucleo {
-    parar: AtomicBool,
+    parar: Arc<AtomicBool>,
     com_tela: bool,
     interno: Mutex<Interno>,
     dados: Condvar,
@@ -545,8 +626,15 @@ enum Saiu {
     Falhou(String),
 }
 
-fn rede(n: &Nucleo, fontes: &[Fonte], mut primeira: usize, inicio: Tempo, altura: u32) {
+fn rede(n: &Nucleo, pedido: &Pedido) {
     decod::iniciar_thread();
+    let Pedido {
+        ref fontes,
+        mut primeira,
+        inicio,
+        altura_maxima: altura,
+        canal,
+    } = *pedido;
     let mut motivo = String::from("nenhum endereço para tocar");
     let mut onde = inicio;
     // A última que tocou, e desde quando nada toca.
@@ -585,6 +673,7 @@ fn rede(n: &Nucleo, fontes: &[Fonte], mut primeira: usize, inicio: Tempo, altura
                 i.legendas.clear();
                 i.legenda = None;
                 i.imagem = (0, 0);
+                i.antena = None;
                 i.aviso.clear();
                 if voltas > 0 {
                     i.aviso = CAIU.into();
@@ -594,7 +683,11 @@ fn rede(n: &Nucleo, fontes: &[Fonte], mut primeira: usize, inicio: Tempo, altura
                 i.quadros
             });
             let comeco = Instant::now();
-            let saiu = match fonte::abrir(&fontes[qual], altura) {
+            let aberta = match canal {
+                Some(guardar) => sintonizar(&fontes[qual], altura, guardar, true, Arc::clone(&n.parar)),
+                None => fonte::abrir(&fontes[qual], altura),
+            };
+            let saiu = match aberta {
                 Ok(d) => ler(n, d, onde),
                 Err(e) => Saiu::Falhou(e.to_string()),
             };
@@ -642,7 +735,14 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
     let mut legendas: Vec<Audio> = d.legendas().into_iter().map(|(id, nome)| Audio { id, nome }).collect();
     numerar(&mut legendas, "Legenda");
     // Escolhida antes de ler o primeiro quadro, para não ter de voltar.
-    let legenda = n.trancar().com_legenda.then(|| {
+    let legenda = {
+        let i = n.trancar();
+        (i.com_legenda, i.externa.is_some())
+    };
+    let legenda = legenda.0.then(|| {
+        if legenda.1 {
+            return Some(EXTERNA);
+        }
         let l = legendas
             .iter()
             .find(|l| l.nome.starts_with("Portugu"))
@@ -661,7 +761,9 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
     n.mudar(|i| {
         i.aviso.clear();
         i.duracao = duracao;
+        i.antena = d.antena();
         i.legendas = legendas;
+        i.somar_externa();
         i.legenda = legenda.flatten();
         i.acertar_velocidade();
         i.fase_geral = Fase::Tocando;
@@ -681,6 +783,8 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
                     return Saiu::Falhou(e.clone());
                 }
                 if i.busca.is_some() || i.escolher.is_some() || i.trocar_legenda.is_some() || !(i.cheio || i.fim) {
+                    let busca = i.busca;
+                    i.busca = busca.map(|t| i.limitar(t));
                     break (i.busca, i.escolher.take(), i.trocar_legenda.take());
                 }
                 i = n
@@ -691,7 +795,7 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
             }
         };
         if let Some(id) = trocar {
-            let reler = d.escolher_legenda(id);
+            let reler = d.escolher_legenda(id.filter(|id| *id != EXTERNA));
             n.mudar(|i| {
                 i.legenda = id;
                 i.com_legenda = id.is_some();
@@ -731,9 +835,9 @@ fn ler(n: &Nucleo, mut d: Box<dyn Demux>, inicio: Tempo) -> Saiu {
                 i.audio_atual = Some(id);
                 i.audio.clear();
                 i.bytes = i.video.iter().map(|p| p.dados.len()).sum();
-                i.duracao.is_some().then(|| i.relogio.agora())
+                i.volta().then(|| i.relogio.agora())
             });
-            // Em filmes, relê do ponto atual para o novo som entrar na hora.
+            // Quando dá, relê do ponto atual para o novo som entrar na hora.
             if let Some(t) = agora {
                 n.trancar().busca.get_or_insert(t);
                 continue;
@@ -1256,4 +1360,32 @@ fn escrever(p: &mut Placa, som: &Som, lido: &mut usize, agora: Tempo, velocidade
         return Ok(false);
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn falas_de_fora_do_video() {
+        let fala = |a: i64, b: i64, t: &str| Fala {
+            inicio: a * SEGUNDO,
+            fim: b * SEGUNDO,
+            texto: t.into(),
+        };
+        let mut i = Interno {
+            externa: Some(("x.srt".into(), vec![fala(1, 5, "a"), fala(2, 3, "b"), fala(9, 10, "c")])),
+            legenda: Some(EXTERNA),
+            ..Interno::default()
+        };
+        i.somar_externa();
+        i.somar_externa();
+        assert_eq!(i.legendas.len(), 1);
+        assert!(i.acertar_texto(2 * SEGUNDO) && i.texto == "a\nb");
+        assert!(i.acertar_texto(4 * SEGUNDO) && i.texto == "a");
+        // Voltar funciona: as falas não são gastas.
+        assert!(i.acertar_texto(6 * SEGUNDO) && i.texto.is_empty());
+        i.atraso = 5 * SEGUNDO;
+        assert!(i.acertar_texto(14 * SEGUNDO) && i.texto == "c");
+    }
 }

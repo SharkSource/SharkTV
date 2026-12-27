@@ -1,10 +1,13 @@
 //! Player: abre a fonte, separa vídeo e áudio, decodifica na GPU e mantém os dois juntos.
 
+mod antena;
 mod audio;
 mod decod;
 mod dolby;
 mod es;
 mod fonte;
+mod gravacao;
+mod gravador;
 mod hls;
 mod legenda;
 mod mkv;
@@ -15,13 +18,21 @@ mod sessao;
 mod tela;
 mod ts;
 
-use legenda::Fala;
-pub use sessao::{Audio, Estado, Fase, Player};
+pub use gravacao::{Gravacao, Gravar, Situacao};
+pub use legenda::Fala;
+pub use sessao::{Audio, EXTERNA, Estado, Fase, Pedido, Player};
 pub use tela::Tela;
 
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
+
+/// Falas de um arquivo SRT ou WebVTT inteiro, em ordem.
+pub fn ler_falas(texto: &str) -> Vec<Fala> {
+    let mut v = legenda::do_vtt(texto, 0, 0);
+    v.sort_by_key(|f| f.inicio);
+    v
+}
 
 /// Tempo do player em unidades de 100 ns, as mesmas do Media Foundation.
 pub type Tempo = i64;
@@ -133,6 +144,10 @@ pub(crate) trait Demux: Send {
     /// Legenda que será lida. `true` quando é preciso reler do ponto atual para ela aparecer.
     fn escolher_legenda(&mut self, _id: Option<u32>) -> bool {
         false
+    }
+    /// De onde vem um canal que pode ser pausado e revisto.
+    fn antena(&self) -> Option<Arc<antena::Antena>> {
+        None
     }
     /// Falas lidas desde a última chamada.
     fn falas(&mut self) -> Vec<Fala> {

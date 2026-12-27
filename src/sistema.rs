@@ -2,18 +2,22 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::path::PathBuf;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, FileOpenDialog, FileSaveDialog, IFileDialog, RemoveWindowSubclass, SIGDN_FILESYSPATH,
-    SetWindowSubclass, ShellExecuteW,
+    DefSubclassProc, FOLDERID_Videos, FileOpenDialog, FileSaveDialog, IFileDialog, KF_FLAG_DEFAULT,
+    RemoveWindowSubclass, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SetWindowSubclass, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -43,9 +47,17 @@ pub fn por_icone(janela: *mut c_void) {
 
 thread_local! {
     static ANTES: Cell<Option<(isize, WINDOWPLACEMENT)>> = const { Cell::new(None) };
+    /// O ponteiro e o canto da janelinha quando ela começou a ser arrastada.
+    static PEGOU: Cell<Option<(POINT, RECT)>> = const { Cell::new(None) };
+    /// Onde a janelinha estava da última vez.
+    static JANELINHA: Cell<Option<RECT>> = const { Cell::new(None) };
 }
 
 const VIGIA: usize = 1;
+const VIGIA_MENOR: usize = 2;
+/// Janelinha, em pontos.
+const MENOR: (i32, i32) = (480, 270);
+const MINIMA: (i32, i32) = (256, 144);
 
 /// Em tela cheia, fica acima da barra de tarefas só enquanto a janela está em uso: quem troca
 /// de programa não fica com o vídeo na frente.
@@ -64,6 +76,152 @@ fn por_acima(h: HWND, sim: bool) {
     // SAFETY: só muda a ordem da janela do próprio app.
     unsafe {
         _ = SetWindowPos(h, Some(onde), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// Na janelinha, vale um tamanho mínimo menor que o da janela normal.
+unsafe extern "system" fn vigiar_menor(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    // SAFETY: chamada pelo Windows na thread da janela; nas duas mensagens tratadas, `l` aponta para a
+    // estrutura de cada uma, que começa pelo retângulo em WM_NCCALCSIZE.
+    unsafe {
+        let topo = (m == WM_NCCALCSIZE && l.0 != 0).then(|| (*(l.0 as *const RECT)).top);
+        let r = DefSubclassProc(h, m, w, l);
+        if let Some(t) = topo {
+            // Sem título, sobraria uma faixa clara em cima.
+            (*(l.0 as *mut RECT)).top = t;
+        }
+        if m == WM_GETMINMAXINFO && l.0 != 0 {
+            let i = &mut *(l.0 as *mut MINMAXINFO);
+            i.ptMinTrackSize = POINT {
+                x: em_pixels(h, MINIMA.0),
+                y: em_pixels(h, MINIMA.1),
+            };
+        }
+        r
+    }
+}
+
+fn em_pixels(h: HWND, pontos: i32) -> i32 {
+    // SAFETY: só consulta a janela do próprio app.
+    pontos * unsafe { GetDpiForWindow(h) }.max(96) as i32 / 96
+}
+
+/// Vídeo em uma janela pequena, sem moldura e sempre por cima das outras. Só na thread da janela e
+/// fora da tela cheia.
+pub fn janelinha(janela: isize, sim: bool) {
+    let h = HWND(janela as *mut c_void);
+    // SAFETY: a janela é a do próprio app e as estruturas vivem durante as chamadas.
+    unsafe {
+        match (sim, ANTES.take()) {
+            (true, None) => {
+                let estilo = GetWindowLongPtrW(h, GWL_STYLE);
+                let mut p = WINDOWPLACEMENT {
+                    length: size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                let mut m = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                _ = GetWindowPlacement(h, &mut p);
+                if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() {
+                    return;
+                }
+                ANTES.set(Some((estilo, p)));
+                _ = SetWindowSubclass(h, Some(vigiar_menor), VIGIA_MENOR, 0);
+                if estilo & WS_MAXIMIZE.0 as isize != 0 {
+                    _ = ShowWindow(h, SW_RESTORE);
+                }
+                // A borda de redimensionar fica; o título sai.
+                let sem = (WS_CAPTION | WS_MAXIMIZE | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0 as isize;
+                SetWindowLongPtrW(h, GWL_STYLE, estilo & !sem | WS_THICKFRAME.0 as isize);
+                let (l, a) = (em_pixels(h, MENOR.0), em_pixels(h, MENOR.1));
+                let folga = em_pixels(h, 16);
+                let canto = RECT {
+                    left: m.rcWork.right - l - folga,
+                    top: m.rcWork.bottom - a - folga,
+                    right: m.rcWork.right - folga,
+                    bottom: m.rcWork.bottom - folga,
+                };
+                // Volta para onde o usuário a deixou, se aquela tela ainda existe.
+                let r = JANELINHA
+                    .get()
+                    .filter(|r| !MonitorFromRect(r, MONITOR_DEFAULTTONULL).is_invalid())
+                    .unwrap_or(canto);
+                _ = SetWindowPos(
+                    h,
+                    Some(HWND_TOPMOST),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_FRAMECHANGED,
+                );
+            }
+            (false, Some((estilo, p))) => {
+                let mut r = RECT::default();
+                if GetWindowRect(h, &mut r).is_ok() {
+                    JANELINHA.set(Some(r));
+                }
+                _ = RemoveWindowSubclass(h, Some(vigiar_menor), VIGIA_MENOR);
+                PEGOU.set(None);
+                por_acima(h, false);
+                SetWindowLongPtrW(h, GWL_STYLE, estilo);
+                _ = SetWindowPlacement(h, &p);
+                _ = SetWindowPos(
+                    h,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                );
+            }
+            (_, antes) => ANTES.set(antes),
+        }
+    }
+}
+
+/// O botão do mouse desceu sobre a janelinha.
+pub fn pegar(janela: isize) {
+    let (mut p, mut r) = (POINT::default(), RECT::default());
+    // SAFETY: as estruturas vivem durante as chamadas.
+    let ok = unsafe { GetCursorPos(&mut p).is_ok() && GetWindowRect(HWND(janela as _), &mut r).is_ok() };
+    PEGOU.set(ok.then_some((p, r)));
+}
+
+/// Leva a janelinha junto com o ponteiro enquanto o botão está apertado.
+pub fn arrastar(janela: isize) {
+    let Some((de, r)) = PEGOU.get() else { return };
+    let mut p = POINT::default();
+    // SAFETY: só consulta o mouse e muda a posição da janela do próprio app.
+    unsafe {
+        if GetAsyncKeyState(i32::from(VK_LBUTTON.0)) >= 0 || GetCursorPos(&mut p).is_err() {
+            PEGOU.set(None);
+            return;
+        }
+        _ = SetWindowPos(
+            HWND(janela as _),
+            None,
+            r.left + p.x - de.x,
+            r.top + p.y - de.y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Traz a janela para a frente, como depois de um clique no aviso.
+pub fn trazer(janela: isize) {
+    let h = HWND(janela as *mut c_void);
+    // SAFETY: a janela é a do próprio app.
+    unsafe {
+        if IsIconic(h).as_bool() {
+            _ = ShowWindow(h, SW_RESTORE);
+        }
+        _ = SetForegroundWindow(h);
     }
 }
 
@@ -133,6 +291,7 @@ pub enum Arquivo {
     Lista,
     AbrirCopia,
     GuardarCopia,
+    Legenda,
 }
 
 /// Bloqueia até o usuário escolher; chame fora da thread da janela.
@@ -145,10 +304,10 @@ pub fn escolher_arquivo(janela: isize, qual: Arquivo) -> Option<PathBuf> {
         } else {
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?
         };
-        let (nome, tipos) = if qual == Arquivo::Lista {
-            (w!("Listas M3U"), w!("*.m3u;*.m3u8;*.txt"))
-        } else {
-            (w!("Cópia do SharkTV"), w!("*.json"))
+        let (nome, tipos) = match qual {
+            Arquivo::Lista => (w!("Listas M3U"), w!("*.m3u;*.m3u8;*.txt")),
+            Arquivo::Legenda => (w!("Legendas"), w!("*.srt;*.vtt;*.zip")),
+            _ => (w!("Cópia do SharkTV"), w!("*.json")),
         };
         let todos = COMDLG_FILTERSPEC {
             pszName: w!("Todos os arquivos"),
@@ -182,6 +341,51 @@ pub fn abrir_pagina(url: &str) {
     unsafe {
         _ = ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);
     }
+}
+
+/// Onde ficam as gravações: `Vídeos\SharkTV`.
+pub fn pasta_de_gravacoes() -> PathBuf {
+    // `SHARKTV_DADOS` também separa as gravações, para testar sem tocar nas reais.
+    if std::env::var_os("SHARKTV_DADOS").is_some() {
+        return nucleo::dados::pasta().join("gravacoes");
+    }
+    // SAFETY: o Windows aloca o texto, copiado antes de ser liberado.
+    let videos = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None).map(|t| {
+            let c = t.to_string();
+            CoTaskMemFree(Some(t.0 as _));
+            c
+        })
+    };
+    let videos = videos.ok().and_then(Result::ok).map(PathBuf::from);
+    videos.unwrap_or_else(nucleo::dados::pasta).join("SharkTV")
+}
+
+/// Mostra a pasta no Explorador.
+pub fn abrir_pasta(pasta: &Path) {
+    if !pasta.is_dir() {
+        return;
+    }
+    // SAFETY: os textos vivem durante a chamada; "explore" só abre pastas.
+    unsafe {
+        _ = ShellExecuteW(
+            None,
+            w!("explore"),
+            &HSTRING::from(pasta.as_os_str()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// O ícone em um arquivo, como o Windows pede para os avisos.
+pub fn icone_em_arquivo() -> Option<PathBuf> {
+    let c = nucleo::dados::pasta().join("sharktv.png");
+    if !c.exists() {
+        std::fs::write(&c, include_bytes!("../assets/sharktv.png")).ok()?;
+    }
+    Some(c)
 }
 
 /// Segundos desde 1970.

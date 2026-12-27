@@ -27,6 +27,14 @@ const ALTURAS: [(u32, &str); 4] = [
     (4320, "A maior disponível"),
 ];
 
+/// Minutos guardados do canal ao vivo.
+const REVER: [(u16, &str); 4] = [
+    (0, "Desligado"),
+    (15, "Até 15 minutos"),
+    (30, "Até 30 minutos"),
+    (60, "Até 1 hora"),
+];
+
 fn eh_link(t: &str) -> bool {
     let t = t.trim();
     t.starts_with("http://") || t.starts_with("https://")
@@ -442,38 +450,98 @@ impl Janela {
                 ),
             ));
         }
-        v.push(keyed("informacoes", grupo("Notas e sinopses")));
+        let atual = REVER.iter().position(|r| r.0 >= self.dados.rever_canal).unwrap_or(2);
+        v.push(keyed(
+            "rever",
+            opcao(
+                "Voltar o canal ao vivo",
+                "Guarda a parte já exibida em um arquivo temporário, apagado quando o canal fecha. Meia hora ocupa de 1 a 2 GB. Vale a partir do próximo canal.",
+                combo(
+                    "Voltar o canal ao vivo",
+                    (224.0, 32.0),
+                    REVER.map(|r| r.1.to_string()).to_vec(),
+                    atual,
+                    10,
+                    e,
+                    |i| Acao::ReverCanal(REVER[i].0),
+                ),
+            ),
+        ));
+        v.push(keyed(
+            "aberturas",
+            opcao(
+                "Pular aberturas sozinho",
+                "Desligado, aparece um botão durante a abertura. Funciona nos episódios que alguém já marcou no TheIntroDB ou no IntroDB.",
+                ToggleSwitch::new()
+                    .is_on(self.dados.pular_aberturas)
+                    .automation_name("Pular aberturas sozinho")
+                    .on_content("")
+                    .off_content("")
+                    .on_toggled(e.callback(|s: bool| Message::Acao(Acao::PularAberturas(s))))
+                    .into(),
+            ),
+        ));
+        v.push(keyed("informacoes", grupo("Notas, sinopses e legendas")));
+        let chave =
+            |nome: &str, ajuda: &str, dica: &str, texto_atual: &str, guardada: &str, acoes: [Acao; 2], mudou| {
+                cartao().padding(Thickness::xy(16.0, 12.0)).content(
+                    StackPanel::new().spacing(12.0).children((
+                        texto(nome, CORPO),
+                        texto(ajuda, LEGENDA)
+                            .foreground(c.fraco)
+                            .text_wrapping(TextWrapping::Wrap),
+                        Grid::new()
+                            .column_spacing(8.0)
+                            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                            .children((
+                                TextBox::new()
+                                    .automation_name(nome)
+                                    .placeholder_text(dica)
+                                    .text(texto_atual)
+                                    .on_text_changed(e.callback(mudou)),
+                                Button::new()
+                                    .grid_column(1)
+                                    .is_enabled(texto_atual.trim() != guardada)
+                                    .on_click(ao(e, acoes[0].clone()))
+                                    .content("Guardar"),
+                                HyperlinkButton::new()
+                                    .grid_column(2)
+                                    .on_click(ao(e, acoes[1].clone()))
+                                    .content("Conseguir uma chave"),
+                            )),
+                    )),
+                )
+            };
+        let mudou_tmdb: fn(Rc<str>) -> Message = |t| Message::Acao(Acao::ChaveTmdb(t.to_string()));
+        let mudou_subdl: fn(Rc<str>) -> Message = |t| Message::Acao(Acao::ChaveSubdl(t.to_string()));
         v.push(keyed(
             "tmdb",
-            cartao().padding(Thickness::xy(16.0, 12.0)).content(
-                StackPanel::new().spacing(12.0).children((
-                    texto("Chave do TMDB, para sinopses em português", CORPO),
-                    texto(
-                        "As notas do IMDb funcionam sem chave. Para as sinopses, crie uma conta gratuita no TMDB, peça uma chave de API e cole aqui. Ela fica cifrada neste computador.",
-                        LEGENDA,
-                    )
-                    .foreground(c.fraco)
-                    .text_wrapping(TextWrapping::Wrap),
-                    Grid::new()
-                        .column_spacing(8.0)
-                        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
-                        .children((
-                            TextBox::new()
-                                .automation_name("Chave do TMDB")
-                                .placeholder_text("Chave da API ou token de leitura")
-                                .text(&self.chave)
-                                .on_text_changed(e.callback(|t: Rc<str>| Message::Acao(Acao::ChaveTmdb(t.to_string())))),
-                            Button::new()
-                                .grid_column(1)
-                                .is_enabled(self.chave.trim() != self.dados.chave_tmdb)
-                                .on_click(ao(e, Acao::GuardarChave))
-                                .content("Guardar"),
-                            HyperlinkButton::new()
-                                .grid_column(2)
-                                .on_click(ao(e, Acao::Pagina("https://www.themoviedb.org/settings/api".into())))
-                                .content("Conseguir uma chave"),
-                        )),
-                )),
+            chave(
+                "Chave do TMDB, para sinopses em português",
+                "As notas do IMDb funcionam sem chave. Para as sinopses, os nomes dos episódios e recomendações melhores, crie uma conta gratuita no TMDB, peça uma chave de API e cole aqui. Ela fica cifrada neste computador.",
+                "Chave da API ou token de leitura",
+                &self.chave,
+                &self.dados.chave_tmdb,
+                [
+                    Acao::GuardarChave,
+                    Acao::Pagina("https://www.themoviedb.org/settings/api".into()),
+                ],
+                mudou_tmdb,
+            ),
+        ));
+        v.push(keyed(
+            "subdl",
+            chave(
+                "Chave do SubDL, para buscar legendas",
+                "Com uma conta gratuita no SubDL, o menu de legendas do player busca as de filmes e episódios na internet. Ela fica cifrada neste computador.",
+                "Chave da API",
+                &self.chave_subdl,
+                &self.dados.chave_subdl,
+                [
+                    Acao::GuardarChaveSubdl,
+                    Acao::Pagina("https://subdl.com/panel/api".into()),
+                ],
+                mudou_subdl,
             ),
         ));
         v.push(keyed("copia", grupo("Cópia dos dados")));
@@ -511,7 +579,7 @@ impl Janela {
             "historico",
             opcao(
                 "Histórico",
-                "Apaga “Continuar assistindo” e o último canal. Os favoritos ficam.",
+                "Apaga “Continuar assistindo”, os últimos canais e as fontes lembradas. Os favoritos ficam.",
                 Button::new()
                     .is_enabled(!self.dados.continuar.is_empty() || self.dados.ultimo_canal.is_some())
                     .on_click(ao(e, Acao::LimparHistorico))
@@ -549,7 +617,7 @@ impl Janela {
         v.push(keyed(
             "creditos",
             texto(
-                "Notas: informações cedidas pelo IMDb (https://www.imdb.com), usadas com permissão. Sinopses: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB. Placares: ESPN.",
+                "Notas: informações cedidas pelo IMDb (https://www.imdb.com), usadas com permissão. Sinopses: este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB. Aberturas: TheIntroDB e IntroDB. Legendas: SubDL. Placares: ESPN.",
                 LEGENDA,
             )
             .foreground(c.fraco)

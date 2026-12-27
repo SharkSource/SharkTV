@@ -5,7 +5,7 @@ use super::ts::idioma;
 use super::{Codec, Demux, Pacote, SEGUNDO, Tempo, Trilha, quadros};
 use crate::rede::{Arquivo, falha};
 use matroska_demuxer::{Frame, MatroskaFile, TrackType};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 struct Faixa {
@@ -34,10 +34,14 @@ pub struct Mkv {
     /// Nanossegundos por unidade de tempo do arquivo.
     escala: u64,
     quadro: Frame,
+    /// Onde há quadros-chave, segundo o índice, na unidade de tempo do arquivo.
+    chaves: Vec<u64>,
 }
 
 impl Mkv {
-    pub fn abrir(arquivo: Arquivo) -> io::Result<Self> {
+    pub fn abrir(mut arquivo: Arquivo) -> io::Result<Self> {
+        let chaves = indice(&mut arquivo).unwrap_or_default();
+        arquivo.seek(SeekFrom::Start(0))?;
         let arquivo = MatroskaFile::open(arquivo).map_err(falha)?;
         let mut faixas = Vec::new();
         let mut textos = Vec::new();
@@ -135,7 +139,89 @@ impl Mkv {
             falas: Vec::new(),
             escala,
             quadro: Frame::default(),
+            chaves,
         })
+    }
+}
+
+/// Número e tamanho do próximo elemento; o segundo é `None` quando não foi informado.
+fn elemento(a: &mut impl Read) -> io::Result<(u32, Option<u64>)> {
+    let mut numero = |tirar: bool| -> io::Result<(u64, u32)> {
+        let mut b = [0; 1];
+        a.read_exact(&mut b)?;
+        let n = b[0].leading_zeros() + 1;
+        if n > 8 {
+            return Err(falha("índice estragado"));
+        }
+        let mut v = u64::from(if tirar { b[0] & (0xFFu16 >> n) as u8 } else { b[0] });
+        for _ in 1..n {
+            a.read_exact(&mut b)?;
+            v = v << 8 | u64::from(b[0]);
+        }
+        Ok((v, n))
+    };
+    let id = numero(false)?.0 as u32;
+    let (v, n) = numero(true)?;
+    Ok((id, (v != (1 << (7 * n)) - 1).then_some(v)))
+}
+
+/// Filhos de um elemento já lido.
+fn filhos(mut b: &[u8]) -> Vec<(u32, &[u8])> {
+    let mut v = Vec::new();
+    while let Ok((id, Some(n))) = elemento(&mut b) {
+        let Some((corpo, resto)) = usize::try_from(n).ok().and_then(|n| b.split_at_checked(n)) else {
+            break;
+        };
+        v.push((id, corpo));
+        b = resto;
+    }
+    v
+}
+
+/// Os tempos do índice, que o `matroska-demuxer` lê mas não mostra.
+fn indice(a: &mut Arquivo) -> io::Result<Vec<u64>> {
+    const MAXIMO: u64 = 8 * 1024 * 1024;
+    let ruim = || falha("sem índice");
+    let numero = |b: &[u8]| b.iter().fold(0u64, |v, x| v << 8 | u64::from(*x));
+    let (_, n) = elemento(a)?;
+    a.seek(SeekFrom::Current(n.ok_or_else(ruim)? as i64))?;
+    if elemento(a)?.0 != 0x1853_8067 {
+        return Err(ruim());
+    }
+    let segmento = a.stream_position()?;
+    let ler = |a: &mut Arquivo, n: Option<u64>| {
+        let n = n.filter(|n| *n < MAXIMO).ok_or_else(ruim)?;
+        let mut b = vec![0; n as usize];
+        a.read_exact(&mut b).map(|()| b)
+    };
+    loop {
+        let (id, n) = elemento(a)?;
+        match id {
+            // O sumário diz onde está o índice.
+            0x114D_9B74 => {
+                let b = ler(a, n)?;
+                let onde = filhos(&b).iter().find_map(|(_, item)| {
+                    let campos = filhos(item);
+                    let campo = |id| campos.iter().find(|c| c.0 == id).map(|c| numero(c.1));
+                    (campo(0x53AB) == Some(0x1C53_BB6B)).then(|| campo(0x53AC)).flatten()
+                });
+                a.seek(SeekFrom::Start(segmento + onde.ok_or_else(ruim)?))?;
+            }
+            0x1C53_BB6B => {
+                let b = ler(a, n)?;
+                let mut v: Vec<u64> = filhos(&b)
+                    .iter()
+                    .filter(|p| p.0 == 0xBB)
+                    .filter_map(|p| filhos(p.1).iter().find(|c| c.0 == 0xB3).map(|c| numero(c.1)))
+                    .collect();
+                v.sort_unstable();
+                v.dedup();
+                return Ok(v);
+            }
+            // Já é o vídeo.
+            0x1F43_B675 => return Err(ruim()),
+            _ => _ = a.seek(SeekFrom::Current(n.ok_or_else(ruim)? as i64))?,
+        }
     }
 }
 
@@ -201,7 +287,11 @@ impl Demux for Mkv {
 
     fn buscar(&mut self, t: Tempo) -> io::Result<bool> {
         self.faixas.iter_mut().for_each(|f| f.bloco = (u64::MAX, 0));
-        self.arquivo.seek(t.max(0) as u64 * 100 / self.escala).map_err(falha)?;
+        let t = t.max(0) as u64 * 100 / self.escala;
+        // Do quadro-chave anterior: começar no meio deixaria a imagem parada até o próximo.
+        let i = self.chaves.partition_point(|c| *c <= t);
+        let de = i.checked_sub(1).map_or(t, |i| self.chaves[i]);
+        self.arquivo.seek(de).map_err(falha)?;
         Ok(true)
     }
 

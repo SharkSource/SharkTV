@@ -741,7 +741,8 @@ struct Textos {
 const ADIANTE: f64 = 20.0;
 
 /// Ids das trilhas de áudio separadas começam aqui.
-const ID_AUDIO: u32 = 0x1_0000;
+/// As línguas em lista separada recebem números a partir daqui.
+pub(super) const ID_AUDIO: u32 = 0x1_0000;
 
 impl Hls {
     pub fn abrir(fonte: &Fonte, texto: &str, url: &str, altura_maxima: u32) -> io::Result<Self> {

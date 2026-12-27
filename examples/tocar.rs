@@ -3,7 +3,7 @@
 //! `VELOCIDADE=1.5`, `LEGENDA=1` e `PREENCHER=1` ligam o que cada nome diz.
 
 use nucleo::formato::Fonte;
-use nucleo::player::{Player, SEGUNDO, Tela};
+use nucleo::player::{Pedido, Player, SEGUNDO, Tela};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::FILETIME;
@@ -43,7 +43,13 @@ fn main() {
     p.preencher(ligado("PREENCHER"));
     let mut texto = String::new();
     let inicio = Instant::now();
-    p.tocar(vec![Fonte::nova(url)], 0, 0, 1080);
+    p.tocar(Pedido {
+        fontes: vec![Fonte::nova(url)],
+        primeira: 0,
+        inicio: 0,
+        altura_maxima: 1080,
+        canal: None,
+    });
     let mut fase = p.estado().fase;
     let mut base = None;
     let mut buscou = busca == 0;

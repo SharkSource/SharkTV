@@ -1,15 +1,18 @@
 //! O player na janela: vídeo com controles por cima e barra das rádios.
 
+use super::apoio::{Dormir, MEIO_SEGUNDO, Procura, Quanto};
 use super::cartoes::{Capa, logo};
 use super::tema::*;
 use super::{Acao, Enviar, Janela, Message, ao, duracao};
 use crate::midia::{Botao, Midia};
 use crate::sistema;
-use nucleo::biblioteca::{self, Conteudo};
-use nucleo::dados::{Favorito, Grupo, Legenda, Progresso, tocaveis};
+use nucleo::biblioteca::Conteudo;
+use nucleo::dados::{Favorito, Grupo, Legenda, Progresso};
 use nucleo::formato::catalogo::Radio;
 use nucleo::formato::{Canal, Fonte};
-use nucleo::player::{Estado, Fase, Player, SEGUNDO, Tela, Tempo};
+use nucleo::player::{Estado, Fase, Pedido, Player, SEGUNDO, Tela, Tempo};
+use nucleo::trechos::Trecho;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,6 +45,11 @@ pub enum Item {
         episodio: Option<(u16, u16)>,
         fontes: Vec<Fonte>,
     },
+    /// Gravação ou outro vídeo do computador.
+    Arquivo {
+        nome: String,
+        caminho: PathBuf,
+    },
 }
 
 #[derive(Clone)]
@@ -68,6 +76,23 @@ pub enum Controle {
     Audio(u32),
     Fonte(usize),
     Repetir,
+    /// Ponto da janela do canal ao vivo, de 0 a 1.
+    Rever(f64),
+    AoVivo,
+    /// O canal visto antes deste.
+    Ultimo,
+    Janelinha,
+    /// Minutos até desligar.
+    Dormir(Option<u64>),
+    DormirNoFim,
+    Gravar(Quanto),
+    PularTrecho,
+    ProcurarLegenda,
+    BaixarLegenda(usize),
+    AbrirLegenda,
+    FecharProcura,
+    /// Soma ao atraso da legenda; zero volta ao normal.
+    AtrasarLegenda(Tempo),
 }
 
 pub struct Tocador {
@@ -76,22 +101,42 @@ pub struct Tocador {
     pub tela: Option<Arc<Tela>>,
     pub cheia: bool,
     /// Corta as bordas em vez de mostrar faixas pretas.
-    preenche: bool,
-    id: u32,
-    painel: ElementRef<SwapChainPanel>,
-    foco: ElementRef<Button>,
-    item: Item,
-    fontes: Vec<Fonte>,
-    estado: Estado,
-    visiveis: bool,
-    lista: bool,
+    pub preenche: bool,
+    pub id: u32,
+    pub painel: ElementRef<SwapChainPanel>,
+    pub foco: ElementRef<Button>,
+    pub item: Item,
+    pub fontes: Vec<Fonte>,
+    pub estado: Estado,
+    pub visiveis: bool,
+    pub lista: bool,
     /// Ponto escolhido na barra, ainda não pedido ao player.
-    alvo: Option<f64>,
-    mudo: bool,
-    esconder: Option<ComponentTimer>,
-    tique: Option<ComponentTimer>,
-    guardar: Option<ComponentTimer>,
-    pular: Option<ComponentTimer>,
+    pub alvo: Option<f64>,
+    pub mudo: bool,
+    pub esconder: Option<ComponentTimer>,
+    pub tique: Option<ComponentTimer>,
+    pub guardar: Option<ComponentTimer>,
+    pub pular: Option<ComponentTimer>,
+    /// Janelinha por cima das outras.
+    pub pequena: bool,
+    /// Muda a cada vídeo ou canal; descarta respostas atrasadas.
+    pub vez: u32,
+    pub trechos: Vec<Trecho>,
+    /// Os códigos já consultados para achar os trechos.
+    pub codigos: Option<(Option<u32>, Option<String>)>,
+    /// O trecho em que o vídeo está.
+    pub trecho: Option<usize>,
+    pub desde_trecho: Option<Instant>,
+    /// Os que já foram pulados sozinhos.
+    pub pulados: Vec<usize>,
+    pub fronteira: Option<ComponentTimer>,
+    /// Segundos até o próximo episódio.
+    pub contagem: Option<u8>,
+    pub passo: Option<ComponentTimer>,
+    /// A fonte da última conferência.
+    pub em_uso: usize,
+    pub provada: Option<ComponentTimer>,
+    pub procura: Option<Procura>,
 }
 
 pub fn tecla(k: VirtualKey) -> Option<Controle> {
@@ -106,6 +151,11 @@ pub fn tecla(k: VirtualKey) -> Option<Controle> {
         VirtualKey::PAGE_UP => Controle::Vizinho(1),
         VirtualKey::PAGE_DOWN => Controle::Vizinho(-1),
         VirtualKey::M => Controle::Mudo,
+        VirtualKey::BACK => Controle::Ultimo,
+        VirtualKey::I => Controle::Janelinha,
+        VirtualKey::S => Controle::PularTrecho,
+        VirtualKey::G => Controle::AtrasarLegenda(-MEIO_SEGUNDO),
+        VirtualKey::H => Controle::AtrasarLegenda(MEIO_SEGUNDO),
         _ => return None,
     })
 }
@@ -132,13 +182,20 @@ fn resolucao((l, a): (u32, u32)) -> Option<String> {
     (n > 0).then(|| format!("{n}p"))
 }
 
-fn segundos(t: Tempo) -> f64 {
+pub fn segundos(t: Tempo) -> f64 {
     t as f64 / SEGUNDO as f64
 }
 
 impl Tocador {
-    fn posicao(&self) -> f64 {
+    pub fn posicao(&self) -> f64 {
         self.alvo.unwrap_or_else(|| segundos(self.estado.posicao))
+    }
+
+    pub fn episodio(&self) -> Option<(u16, u16)> {
+        match &self.item {
+            Item::Titulo { episodio, .. } => *episodio,
+            _ => None,
+        }
     }
 
     /// Dublado ou legendado, conforme a fonte em uso.
@@ -157,11 +214,13 @@ impl Tocador {
             .join(" · ")
     }
 
-    fn favorito(&self) -> Favorito {
+    /// Nome e capa do que está tocando; um arquivo não vai para os favoritos.
+    pub fn favorito(&self) -> Favorito {
         let (grupo, nome, ano, capa) = match &self.item {
             Item::Canal(c) => (Grupo::Canal, &c.nome, "", &c.logo),
             Item::Radio(r) => (Grupo::Radio, &r.nome, "", &r.logo),
             Item::Titulo { capa, .. } => (Grupo::Titulo(capa.tipo), &capa.nome, capa.ano.as_str(), &capa.imagem),
+            Item::Arquivo { nome, .. } => (Grupo::Canal, nome, "", &None),
         };
         Favorito {
             grupo,
@@ -174,16 +233,14 @@ impl Tocador {
 
 impl Janela {
     pub(super) fn tocar(&mut self, item: Item, inicio: Tempo, context: &ComponentContext<Self>) {
-        let (todas, com_tela) = match &item {
-            Item::Canal(c) => (c.fontes.clone(), true),
-            Item::Radio(r) => (vec![biblioteca::fonte_radio(r)], false),
-            Item::Titulo { fontes, .. } => (fontes.clone(), true),
-        };
-        let fontes = tocaveis(&todas);
+        let com_tela = !matches!(item, Item::Radio(_));
+        let fontes = Self::fontes_de(&item);
         if fontes.is_empty() {
             return self.avisar("Este vídeo usa um formato protegido que o SharkTV ainda não abre.".into());
         }
+        let primeira = self.fonte_inicial(&item, &fontes);
         self.salvar_ponto();
+        let sono = self.dormir;
         // Trocar de canal reaproveita a tela; passar de rádio para vídeo começa outro player.
         if self.player.as_ref().is_none_or(|p| p.tela.is_some() != com_tela) {
             self.fechar_player();
@@ -212,23 +269,61 @@ impl Janela {
                 tique: None,
                 guardar: None,
                 pular: None,
+                pequena: false,
+                vez: 0,
+                trechos: Vec::new(),
+                codigos: None,
+                trecho: None,
+                desde_trecho: None,
+                pulados: Vec::new(),
+                fronteira: None,
+                contagem: None,
+                passo: None,
+                em_uso: 0,
+                provada: None,
+                procura: None,
             });
+            // Trocar de rádio para vídeo não desliga o timer.
+            self.programar_sono(sono, context);
         } else if let Some(t) = &mut self.player {
             t.item = item;
         }
-        let (volume, altura) = (f32::from(self.dados.volume) / 100.0, self.dados.altura_maxima);
+        let volume = f32::from(self.dados.volume) / 100.0;
+        self.pedidos += 1;
         if let Some(t) = &mut self.player {
+            t.vez = self.pedidos;
             t.fontes = fontes;
             t.alvo = None;
+            (t.trechos, t.pulados) = (Vec::new(), Vec::new());
+            (t.codigos, t.trecho, t.desde_trecho) = (None, None, None);
+            (t.fronteira, t.passo, t.provada) = (None, None, None);
+            (t.contagem, t.procura) = (None, None);
             t.player.volume(if t.mudo { 0.0 } else { volume });
             t.player.com_legenda(self.dados.legenda.ligada);
-            t.player.tocar(t.fontes.clone(), 0, inicio, altura);
-            t.estado = t.player.estado();
+        }
+        self.reproduzir(primeira, inicio);
+        if let Some(t) = &mut self.player {
             let titulo = matches!(t.item, Item::Titulo { .. });
             t.guardar = titulo.then(|| context.set_timeout(GUARDAR, Message::Guardar));
         }
+        self.buscar_trechos(context);
         self.mostrar_midia(context);
         self.mostrar_controles(context);
+    }
+
+    fn reproduzir(&mut self, primeira: usize, inicio: Tempo) {
+        let minutos = Tempo::from(self.dados.rever_canal);
+        if let Some(t) = &mut self.player {
+            t.player.tocar(Pedido {
+                fontes: t.fontes.clone(),
+                primeira,
+                inicio,
+                altura_maxima: self.dados.altura_maxima,
+                canal: matches!(t.item, Item::Canal(_)).then_some(minutos * 60 * SEGUNDO),
+            });
+            t.estado = t.player.estado();
+            (t.em_uso, t.provada) = (primeira, None);
+        }
     }
 
     /// Nome e capa no painel de mídia do Windows. Sem ele, o app toca do mesmo jeito.
@@ -248,6 +343,7 @@ impl Janela {
                 .0
                 .map_or(c.categoria.clone(), |p| p.2.clone()),
             Item::Radio(_) => "Rádio".into(),
+            Item::Arquivo { .. } => "Gravação".into(),
             Item::Titulo { episodio, capa, .. } => {
                 episodio.map_or(capa.ano.clone(), |(t, n)| format!("Temporada {t}, episódio {n}"))
             }
@@ -305,6 +401,10 @@ impl Janela {
             if t.cheia {
                 sistema::tela_cheia(self.janela, false);
             }
+            if t.pequena {
+                sistema::janelinha(self.janela, false);
+            }
+            (self.dormir, self._dormir) = (None, None);
             if let Some(m) = &self.midia {
                 m.fechar();
             }
@@ -347,25 +447,14 @@ impl Janela {
         let Some(t) = &mut self.player else { return };
         let antes = t.estado.fase;
         t.estado = t.player.estado();
-        if t.estado.fase == antes {
+        let fase = t.estado.fase;
+        self.notar_fonte(context);
+        if fase == antes {
             return;
         }
-        match t.estado.fase {
-            Fase::Fim => {
-                if self.vizinho(1).is_none()
-                    || !matches!(
-                        self.player,
-                        Some(Tocador {
-                            item: Item::Titulo { .. },
-                            ..
-                        })
-                    )
-                {
-                    self.fechar_player();
-                } else {
-                    self.controlar(Controle::Vizinho(1), context);
-                }
-            }
+        self.acertar_trecho(context);
+        match fase {
+            Fase::Fim => self.episodio_acabou(context),
             _ => self.mostrar_controles(context),
         }
     }
@@ -386,7 +475,7 @@ impl Janela {
     pub(super) fn esconder_controles(&mut self) {
         if let Some(t) = &mut self.player {
             // Pausado, com erro ou com a lista aberta, os controles ficam.
-            if t.lista || matches!(t.estado.fase, Fase::Pausado | Fase::Erro | Fase::Abrindo) {
+            if t.lista || t.procura.is_some() || matches!(t.estado.fase, Fase::Pausado | Fase::Erro | Fase::Abrindo) {
                 return;
             }
             t.visiveis = false;
@@ -398,22 +487,27 @@ impl Janela {
     pub(super) fn tique(&mut self, context: &ComponentContext<Self>) {
         if let Some(t) = &mut self.player {
             t.estado = t.player.estado();
-            let andando = matches!(t.estado.fase, Fase::Tocando | Fase::Carregando | Fase::Abrindo);
+            // Pausado, um canal ao vivo vai ficando para trás.
+            let andando =
+                matches!(t.estado.fase, Fase::Tocando | Fase::Carregando | Fase::Abrindo) || t.estado.janela.is_some();
             t.tique = (t.visiveis && andando).then(|| context.set_timeout(TIQUE, Message::Tique));
         }
     }
 
-    pub(super) fn pular(&mut self) {
+    pub(super) fn pular(&mut self, context: &ComponentContext<Self>) {
         if let Some(t) = &mut self.player
             && let Some(p) = t.alvo.take()
         {
             t.player.buscar((p * SEGUNDO as f64) as Tempo);
             t.estado.posicao = (p * SEGUNDO as f64) as Tempo;
+            if !t.trechos.is_empty() {
+                t.fronteira = Some(context.set_timeout(TIQUE, Message::Fronteira));
+            }
         }
     }
 
     /// Canal ou episódio ao lado do atual.
-    fn vizinho(&self, passo: i32) -> Option<Acao> {
+    pub(super) fn vizinho(&self, passo: i32) -> Option<Acao> {
         match &self.player.as_ref()?.item {
             Item::Canal(c) => {
                 let v = &self.canais_vistos;
@@ -437,7 +531,7 @@ impl Janela {
                 let e = todos.get(usize::try_from(i as i32 + passo).ok()?)?;
                 Some(Acao::TocarTitulo(Some((e.temporada, e.numero)), false))
             }
-            Item::Radio(_) => None,
+            Item::Radio(_) | Item::Arquivo { .. } => None,
         }
     }
 
@@ -460,6 +554,7 @@ impl Janela {
                 self.mudar_dados(|d| d.legenda.ligada = id.is_some());
             }
             Controle::Aparencia(l) => self.mudar_dados(|d| d.legenda = l),
+            Controle::Cheia if t.pequena => self.trocar_janelinha(),
             Controle::Cheia => {
                 t.cheia = !t.cheia;
                 sistema::tela_cheia(self.janela, t.cheia);
@@ -468,9 +563,14 @@ impl Janela {
                 t.cheia = false;
                 sistema::tela_cheia(self.janela, false);
             }
+            Controle::Sair if t.pequena => self.trocar_janelinha(),
+            Controle::Sair if t.procura.is_some() => t.procura = None,
             Controle::Sair if t.lista => t.lista = false,
             Controle::Sair | Controle::Fechar => return self.fechar_player(),
-            Controle::Lista => t.lista = !t.lista,
+            Controle::Lista => {
+                t.lista = !t.lista;
+                t.procura = None;
+            }
             Controle::Mudo => {
                 t.mudo = !t.mudo;
                 t.player.volume(if t.mudo { 0.0 } else { f32::from(volume) / 100.0 });
@@ -499,9 +599,12 @@ impl Janela {
                 t.pular = Some(context.set_timeout(ARRASTE, Message::Pular));
             }
             Controle::Avancar(n) => {
-                let Some(d) = t.estado.duracao else { return };
-                t.estado = t.player.estado();
-                let p = (t.posicao() + f64::from(n)).clamp(0.0, (segundos(d) - 1.0).max(0.0));
+                let fim = match (t.estado.duracao, t.janela()) {
+                    (Some(d), _) => (0.0, (segundos(d) - 1.0).max(0.0)),
+                    (None, Some(j)) => j,
+                    _ => return,
+                };
+                let p = (t.posicao() + f64::from(n)).clamp(fim.0, fim.1);
                 t.alvo = Some(p);
                 t.pular = Some(context.set_timeout(ARRASTE, Message::Pular));
             }
@@ -513,21 +616,50 @@ impl Janela {
                 return;
             }
             Controle::Audio(id) => t.player.escolher_audio(id),
-            Controle::Fonte(i) => {
-                let inicio = if t.estado.duracao.is_some() {
-                    t.player.estado().posicao
-                } else {
-                    0
-                };
-                t.player.tocar(t.fontes.clone(), i, inicio, self.dados.altura_maxima);
+            Controle::Fonte(_) | Controle::Repetir => {
+                let inicio = t.estado.duracao.map_or(0, |_| t.player.estado().posicao);
+                let i = if let Controle::Fonte(i) = c { i } else { 0 };
+                self.reproduzir(i, inicio);
             }
-            Controle::Repetir => {
-                let inicio = if t.estado.duracao.is_some() {
-                    t.estado.posicao
-                } else {
-                    0
-                };
-                t.player.tocar(t.fontes.clone(), 0, inicio, self.dados.altura_maxima);
+            Controle::Rever(f) => {
+                let Some((a, b)) = t.janela() else { return };
+                let p = a + f.clamp(0.0, 1.0) * (b - a);
+                if (p - t.posicao()).abs() < 3.0 || (f >= 1.0 && t.atraso().is_none()) {
+                    return;
+                }
+                t.alvo = Some(p);
+                t.pular = Some(context.set_timeout(ARRASTE, Message::Pular));
+            }
+            Controle::AoVivo => {
+                t.alvo = None;
+                t.player.buscar(Tempo::MAX);
+                t.player.pausar(false);
+            }
+            Controle::Ultimo => {
+                let canal = matches!(t.item, Item::Canal(_));
+                if let Some(nome) = self.dados.canal_anterior.clone().filter(|_| canal) {
+                    self.versao += 1;
+                    self.agir(Acao::Assistir(nome), context);
+                }
+                return;
+            }
+            Controle::Janelinha => self.trocar_janelinha(),
+            Controle::Dormir(m) => {
+                let d = m.map(|m| Dormir::Em(Instant::now() + Duration::from_secs(m * 60)));
+                self.programar_sono(d, context);
+            }
+            Controle::DormirNoFim => self.programar_sono(Some(Dormir::FimDoEpisodio), context),
+            Controle::Gravar(q) => self.gravar_aberto(q, context),
+            Controle::PularTrecho => self.pular_trecho(context),
+            Controle::ProcurarLegenda => self.procurar_legenda(context),
+            Controle::BaixarLegenda(i) => self.baixar_legenda(i, context),
+            Controle::AbrirLegenda => self.abrir_legenda(context),
+            Controle::FecharProcura => t.procura = None,
+            Controle::AtrasarLegenda(n) => {
+                if t.estado.legenda.is_none() {
+                    return;
+                }
+                t.player.atrasar_legenda(if n == 0 { 0 } else { t.estado.atraso + n });
             }
         }
         self.mostrar_controles(context);
@@ -559,11 +691,21 @@ impl Janela {
             });
         }
         let (ultimo, envio, visiveis) = (Rc::clone(&self.ponteiro), e.clone(), t.visiveis);
+        let (janela, pequena) = (self.janela, t.pequena);
         let mut camadas = vec![keyed("painel", SwapChainPanel::new().element_ref(&t.painel))];
         camadas.push(keyed(
             "toque",
             Border::new()
                 .background(Color::argb(1, 0, 0, 0))
+                .capture_pointer_on_press(t.pequena)
+                .on_pointer_pressed({
+                    let (janela, pequena) = (self.janela, t.pequena);
+                    move |p: PointerEventInfo| {
+                        if pequena && p.is_left_button_pressed {
+                            sistema::pegar(janela);
+                        }
+                    }
+                })
                 .on_double_tapped(ao(&e, Acao::Player(Controle::Cheia))),
         ));
         if !t.estado.texto.is_empty() {
@@ -572,13 +714,26 @@ impl Janela {
         if let Some(m) = self.meio(t, &e) {
             camadas.push(keyed("meio", m));
         }
-        camadas.push(keyed("controles", self.controles(t, &e)));
+        if t.pequena {
+            camadas.push(keyed("pequenos", self.controles_pequenos(t, &e)));
+        } else {
+            camadas.push(keyed("controles", self.controles(t, &e)));
+        }
+        if let Some(b) = self.botao_de_pular(t, &e) {
+            camadas.push(keyed("pular", b));
+        }
+        if let Some(p) = self.painel_de_legendas(t, &e) {
+            camadas.push(keyed("procura", p));
+        }
         if t.lista {
             camadas.push(keyed("lista", self.lista_de_canais(t, &e)));
         }
         Border::new()
             .background(PRETO)
             .on_pointer_moved(move |p: PointerEventInfo| {
+                if pequena {
+                    sistema::arrastar(janela);
+                }
                 // Mudanças na tela também geram este aviso, com o ponteiro parado.
                 let (quando, x, y) = ultimo.get();
                 let andou = (p.x - x).abs() + (p.y - y).abs() > 1.0;
@@ -594,7 +749,7 @@ impl Janela {
         let l = &self.dados.legenda;
         let letra = (self.altura * LETRAS[usize::from(l.tamanho).min(3)]).max(14.0);
         // Com os controles à vista, a fala sobe para não ficar atrás deles.
-        let base = if t.visiveis {
+        let base = if t.visiveis && !t.pequena {
             124.0
         } else {
             (self.altura * 0.05).max(16.0)
@@ -630,6 +785,27 @@ impl Janela {
             acoes.push(Controle::Legenda(Some(l.id)));
         }
         itens.push(MenuItem::separator("linha"));
+        if matches!(t.item, Item::Titulo { .. }) {
+            itens.push(MenuItem::item(acoes.len(), marcada("Procurar na internet…", false)));
+            acoes.push(Controle::ProcurarLegenda);
+        }
+        itens.push(MenuItem::item(acoes.len(), marcada("Abrir arquivo…", false)));
+        acoes.push(Controle::AbrirLegenda);
+        if t.estado.legenda.is_some() {
+            let s = format!("{:+.1} s", segundos(t.estado.atraso)).replace('.', ",");
+            let nome = format!("Sincronia: {}", if t.estado.atraso == 0 { "normal" } else { &s });
+            let mut sub = Vec::new();
+            for (nome, n) in [
+                ("Mostrar 0,5 s antes (G)", -MEIO_SEGUNDO),
+                ("Mostrar 0,5 s depois (H)", MEIO_SEGUNDO),
+                ("Voltar ao normal", 0),
+            ] {
+                sub.push(MenuItem::item(acoes.len(), nome));
+                acoes.push(Controle::AtrasarLegenda(n));
+            }
+            itens.push(MenuItem::submenu("sincronia", marcada(&nome, false), sub));
+        }
+        itens.push(MenuItem::separator("linha2"));
         for (nome, opcoes, escolhida) in [("Tamanho", TAMANHOS, atual.tamanho), ("Cor", CORES, atual.cor)] {
             let mut sub = Vec::new();
             for (i, o) in (0u8..).zip(opcoes) {
@@ -654,6 +830,7 @@ impl Janela {
     /// Espera ou erro, no centro do vídeo.
     fn meio(&self, t: &Tocador, e: &Enviar) -> Option<View> {
         let v: View = match t.estado.fase {
+            Fase::Fim => self.cartao_do_proximo(t, e)?,
             Fase::Abrindo | Fase::Carregando => ProgressRing::new()
                 .is_active(true)
                 .width(48.0)
@@ -717,7 +894,13 @@ impl Janela {
         let detalhe = match &t.item {
             Item::Canal(c) => self.programacao(&c.nome),
             Item::Titulo { capa, episodio, .. } => [
-                episodio.map(|(t, n)| format!("Temporada {t}, episódio {n}")),
+                episodio.map(|(t, n)| {
+                    let d = self.detalhe.as_ref().filter(|d| d.capa.nome == capa.nome);
+                    match d.and_then(|d| d.nome_do_episodio((t, n))) {
+                        Some(nome) => format!("T{t}:E{n} · {nome}"),
+                        None => format!("Temporada {t}, episódio {n}"),
+                    }
+                }),
                 (!capa.ano.is_empty()).then(|| capa.ano.clone()),
                 Some(t.versao(t.estado.fonte)).filter(|v| !v.is_empty() && v != "Assistir"),
             ]
@@ -726,6 +909,7 @@ impl Janela {
             .collect::<Vec<_>>()
             .join(" · "),
             Item::Radio(_) => String::new(),
+            Item::Arquivo { .. } => "Gravação".into(),
         };
         let mut nomes = vec![keyed(
             "nome",
@@ -745,12 +929,21 @@ impl Janela {
             "sinal",
             texto(t.sinal(), CORPO).foreground(Color::rgb(0xe0, 0xe0, 0xe0)),
         )];
-        if matches!(t.item, Item::Canal(_)) && t.estado.fase == Fase::Tocando && t.estado.duracao.is_none() {
+        if let Some(a) = t.atraso() {
+            let quanto = format!("{} atrás do ao vivo", duracao(a as i64));
+            sinais.insert(0, keyed("atraso", texto(quanto, CORPO).foreground(BRANCO)));
+        } else if matches!(t.item, Item::Canal(_)) && t.estado.fase == Fase::Tocando && t.estado.duracao.is_none() {
             let aviso = StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .children((ponto(VIVO), texto("Ao vivo", CORPO).foreground(BRANCO)));
             sinais.insert(0, keyed("vivo", aviso));
+        }
+        if let Item::Canal(c) = &t.item
+            && let Some((_, g)) = self.gravando(&c.nome)
+        {
+            let tempo = duracao(g.situacao().dura / SEGUNDO);
+            sinais.insert(0, keyed("gravando", no_ar(format!("Gravando {tempo}"), CORPO, VIVO)));
         }
         let topo = Border::new()
             .background(VEU)
@@ -790,7 +983,7 @@ impl Janela {
                 .on_click(player(Controle::Pausar))
                 .content(icone(if pausado { glifo::TOCAR } else { glifo::PAUSAR }, 20.0)),
         )];
-        if t.estado.duracao.is_some() {
+        if t.estado.duracao.is_some() || t.janela().is_some() {
             esquerda.push(keyed(
                 "voltar",
                 botao_icone(glifo::VOLTAR, "Voltar 10 segundos", player(Controle::Avancar(-10))),
@@ -808,6 +1001,12 @@ impl Janela {
             esquerda.push(keyed(
                 "depois",
                 botao_icone(glifo::PROXIMO, depois, player(Controle::Vizinho(1))),
+            ));
+        }
+        if canal && self.dados.canal_anterior.is_some() {
+            esquerda.push(keyed(
+                "ultimo",
+                botao_icone(glifo::ULTIMO, "Voltar ao último canal", player(Controle::Ultimo)),
             ));
         }
         esquerda.push(keyed("volume", self.volume(t, e)));
@@ -829,7 +1028,7 @@ impl Janela {
                 }),
             ));
         }
-        if !t.estado.legendas.is_empty() {
+        if t.estado.duracao.is_some() || !t.estado.legendas.is_empty() {
             direita.push(keyed("legendas", self.menu_de_legendas(t, e)));
         }
         if t.estado.audios.len() > 1 {
@@ -857,18 +1056,24 @@ impl Janela {
                 menu(glifo::FONTES, "Trocar de fonte", nomes, e, Controle::Fonte),
             ));
         }
-        direita.push(keyed(
-            "favorito",
-            botao_icone(
-                if favorito { glifo::CORACAO_CHEIO } else { glifo::CORACAO },
-                if favorito {
-                    "Remover dos favoritos"
-                } else {
-                    "Adicionar aos favoritos"
-                },
-                ao(e, Acao::Favoritar(f)),
-            ),
-        ));
+        if let Some(b) = self.botao_de_gravar(t, e) {
+            direita.push(keyed("gravar", b));
+        }
+        direita.push(keyed("timer", self.menu_do_timer(t.episodio().is_some(), e)));
+        if !matches!(t.item, Item::Arquivo { .. }) {
+            direita.push(keyed(
+                "favorito",
+                botao_icone(
+                    if favorito { glifo::CORACAO_CHEIO } else { glifo::CORACAO },
+                    if favorito {
+                        "Remover dos favoritos"
+                    } else {
+                        "Adicionar aos favoritos"
+                    },
+                    ao(e, Acao::Favoritar(f)),
+                ),
+            ));
+        }
         if canal {
             direita.push(keyed(
                 "lista",
@@ -885,6 +1090,14 @@ impl Janela {
                     "Preencher a tela"
                 },
                 player(Controle::Preencher),
+            ),
+        ));
+        direita.push(keyed(
+            "janelinha",
+            botao_icone(
+                glifo::JANELINHA,
+                "Janelinha por cima das outras",
+                player(Controle::Janelinha),
             ),
         ));
         direita.push(keyed(
@@ -905,7 +1118,7 @@ impl Janela {
         if let Some(d) = t.estado.duracao {
             let p = t.posicao();
             base.push(keyed(
-                "tempo",
+                format!("tempo{}", t.vez),
                 Grid::new()
                     .column_spacing(12.0)
                     .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
@@ -922,6 +1135,11 @@ impl Janela {
                             .grid_column(2),
                     )),
             ));
+        }
+        if t.estado.duracao.is_none()
+            && let Some(b) = self.barra_ao_vivo(t, e)
+        {
+            base.push(keyed(format!("rever{}", t.vez), b));
         }
         base.push(keyed(
             "botoes",
@@ -1064,6 +1282,7 @@ impl Janela {
                             .children((
                                 botao,
                                 self.volume(t, e),
+                                self.menu_do_timer(false, e),
                                 botao_icone(
                                     if favorito { glifo::CORACAO_CHEIO } else { glifo::CORACAO },
                                     if favorito {
@@ -1097,7 +1316,7 @@ fn menu(
 }
 
 /// Cada item do menu tem por chave a posição da sua ação.
-fn botao_de_menu(g: &str, nome: &str, itens: Vec<MenuItem>, e: &Enviar, acoes: Vec<Controle>) -> View {
+pub fn botao_de_menu(g: &str, nome: &str, itens: Vec<MenuItem>, e: &Enviar, acoes: Vec<Controle>) -> View {
     Button::new()
         .style(ButtonStyle::Subtle)
         .width(40.0)

@@ -52,6 +52,10 @@ Source: "{#Pacotes}\x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 Name: "{userprograms}\SharkTV"; Filename: "{app}\SharkTV.exe"
 Name: "{userdesktop}\SharkTV"; Filename: "{app}\SharkTV.exe"; Tasks: area
 
+[Registry]
+; Nome e ícone dos avisos, criados pelo app; a desinstalação os leva.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\SharkSource.SharkTV"; Flags: dontcreatekey uninsdeletekey
+
 [Run]
 Filename: "{app}\SharkTV.exe"; Description: "Abrir o SharkTV"; Flags: nowait postinstall skipifsilent
 ; Na atualização pelo próprio app, ele abre de novo sozinho.

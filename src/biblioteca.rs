@@ -7,6 +7,7 @@ use crate::formato::classificar::{Tipo, classificar};
 use crate::formato::guia::Guia;
 use crate::formato::xtream::{self, Conta};
 use crate::formato::{Canal, Fonte, eh_adulto, letra, m3u, normalizar};
+use crate::notas::{separar_ano, separar_numero};
 use crate::rede;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -24,9 +25,12 @@ pub struct Titulo {
     /// Categorias vindas da própria lista; veja `acervo::marca`.
     pub marcas: u8,
     origem: Origem,
-    /// O mesmo título em outro arquivo da lista, com mais episódios e fontes.
-    outra: Option<Box<Outra>>,
+    /// O mesmo título em outro arquivo ou outra lista, com mais episódios e fontes.
+    outras: Vec<Outra>,
 }
+
+/// Quantas versões repetidas são abertas junto com o título.
+const MAXIMO_OUTRAS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Outra {
@@ -68,7 +72,7 @@ pub enum Parte {
     Guia(Guia),
     Destaques(Vec<(String, Vec<Destaque>)>),
     Titulos(Vec<Titulo>),
-    Fichas(Fichas),
+    Fichas(Arc<Fichas>),
     Detalhes(Detalhes),
     /// Lista que não abriu, com o motivo.
     Aviso(String),
@@ -136,9 +140,10 @@ pub fn carregar(listas: &[Lista], adulto: bool, enviar: &(impl Fn(Parte) + Sync)
     let canais = Mutex::new(vec![Vec::new(); listas.len()]);
     let radios = Mutex::new(vec![Vec::new(); listas.len()]);
     let titulos = Mutex::new(vec![Vec::new(); listas.len()]);
+    let fichas: Mutex<Option<Arc<Fichas>>> = Mutex::default();
     thread::scope(|s| {
         for (i, l) in listas.iter().enumerate() {
-            let titulos = &titulos;
+            let (titulos, fichas) = (&titulos, &fichas);
             let juntar = {
                 let (canais, radios) = (&canais, &radios);
                 move |p: Parte| match p {
@@ -162,7 +167,17 @@ pub fn carregar(listas: &[Lista], adulto: bool, enviar: &(impl Fn(Parte) + Sync)
                     Parte::Titulos(t) => {
                         let mut v = titulos.lock().unwrap();
                         v[i].extend(t);
-                        enviar(Parte::Titulos(em_ordem(&v)));
+                        let f = fichas.lock().unwrap().clone();
+                        enviar(Parte::Titulos(em_ordem(&v, f.as_deref())));
+                    }
+                    Parte::Fichas(f) => {
+                        *fichas.lock().unwrap() = Some(Arc::clone(&f));
+                        enviar(Parte::Fichas(Arc::clone(&f)));
+                        // Com os números do TMDB, dá para reconhecer mais versões do mesmo filme.
+                        let v = titulos.lock().unwrap();
+                        if v.iter().any(|v| !v.is_empty()) {
+                            enviar(Parte::Titulos(em_ordem(&v, Some(&f))));
+                        }
                     }
                     outra => enviar(outra),
                 }
@@ -188,17 +203,121 @@ pub fn carregar(listas: &[Lista], adulto: bool, enviar: &(impl Fn(Parte) + Sync)
     });
 }
 
-/// Sem repetidos entre listas e em ordem alfabética.
-fn em_ordem(listas: &[Vec<Titulo>]) -> Vec<Titulo> {
-    let mut vistos = HashSet::new();
-    let mut v: Vec<Titulo> = listas
-        .iter()
-        .flatten()
-        .filter(|t| vistos.insert(t.chave()))
-        .cloned()
-        .collect();
+/// O nome sem o que só diz qual é a versão, com os números romanos trocados: "Superman IV Dublado"
+/// e "Superman 4" ficam iguais. O ano vem do nome quando a lista não o informa.
+fn obra(nome: &str, ano: &str) -> (String, Option<i32>) {
+    const VERSAO: [&str; 18] = [
+        "dublado",
+        "dublada",
+        "dub",
+        "legendado",
+        "legendada",
+        "leg",
+        "dual",
+        "audio",
+        "nacional",
+        "4k",
+        "uhd",
+        "hdr",
+        "hd",
+        "fhd",
+        "2160p",
+        "1080p",
+        "720p",
+        "l",
+    ];
+    const ROMANOS: [&str; 14] = [
+        "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv",
+    ];
+    let (sem_ano, no_nome) = separar_ano(nome);
+    let limpo = normalizar(separar_numero(sem_ano).0);
+    let mut p: Vec<String> = limpo.split(' ').map(String::from).collect();
+    while p.len() > 1 && VERSAO.contains(&p[p.len() - 1].as_str()) {
+        p.pop();
+    }
+    for x in p.iter_mut().skip(1) {
+        if let Some(i) = ROMANOS.iter().position(|r| r == x) {
+            *x = (i + 2).to_string();
+        }
+    }
+    (p.join(" "), no_nome.parse().or(ano.trim().parse()).ok())
+}
+
+/// Em ordem alfabética, com as versões do mesmo título reunidas em um só.
+///
+/// Filmes são o mesmo pelo número do TMDB ou pelo nome com o ano; séries, só pelo nome, porque uma
+/// temporada pode vir como título à parte.
+fn em_ordem(listas: &[Vec<Titulo>], fichas: Option<&Fichas>) -> Vec<Titulo> {
+    struct Grupo {
+        titulo: Titulo,
+        codigo: Option<u32>,
+        ano: Option<i32>,
+    }
+    let perto = |a: Option<i32>, b: Option<i32>| a.zip(b).is_none_or(|(a, b)| (a - b).abs() <= 1);
+    let mut por_codigo: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut por_nome: HashMap<(bool, String), Vec<usize>> = HashMap::new();
+    let mut nomes: HashSet<(bool, &str)> = HashSet::new();
+    let mut v: Vec<Grupo> = Vec::new();
+    for t in listas.iter().flatten() {
+        let serie = t.tipo.eh_serie();
+        let codigo = fichas.and_then(|f| f.codigo(t.tipo, &t.nome));
+        let (nome, ano) = obra(&t.nome, &t.ano);
+        let do_codigo = codigo.filter(|_| !serie).and_then(|c| por_codigo.get(&c));
+        let achado = do_codigo
+            .and_then(|g| g.iter().copied().find(|&i| perto(v[i].ano, ano)))
+            .or_else(|| {
+                por_nome.get(&(serie, nome.clone()))?.iter().copied().find(|&i| {
+                    let g = &v[i];
+                    let outro = g.codigo.zip(codigo).is_some_and(|(a, b)| a != b);
+                    // Dois filmes sem ano podem ter o mesmo nome; nas séries é bem mais raro.
+                    !outro
+                        && perto(g.ano, ano)
+                        && (serie || g.titulo.nome == t.nome || g.ano.is_some() && ano.is_some())
+                })
+            });
+        let i = match achado {
+            Some(i) => {
+                let g = &mut v[i];
+                g.codigo = g.codigo.or(codigo);
+                g.ano = g.ano.or(ano);
+                g.titulo
+                    .somar(t.clone(), |n| fichas.is_some_and(|f| f.codigo(t.tipo, n).is_some()));
+                i
+            }
+            // Outro título de mesmo nome: a tela os distingue só pelo nome, e fica o primeiro.
+            None if nomes.contains(&t.chave()) => continue,
+            None => {
+                v.push(Grupo {
+                    titulo: t.clone(),
+                    codigo,
+                    ano,
+                });
+                v.len() - 1
+            }
+        };
+        nomes.insert(t.chave());
+        let anotar = |g: &mut Vec<usize>| {
+            if !g.contains(&i) {
+                g.push(i);
+            }
+        };
+        if let Some(c) = codigo.filter(|_| !serie) {
+            anotar(por_codigo.entry(c).or_default());
+        }
+        anotar(por_nome.entry((serie, nome)).or_default());
+    }
+    let mut v: Vec<Titulo> = v.into_iter().map(|g| g.titulo).collect();
     v.sort_by_cached_key(|t| normalizar(&t.nome));
     v
+}
+
+/// O título com este nome, mesmo que seja o de uma das versões reunidas nele.
+pub fn achar<'a>(titulos: &'a [Titulo], tipo: TipoTitulo, nome: &str) -> Option<&'a Titulo> {
+    let chave = (tipo.eh_serie(), nome);
+    titulos.iter().find(|t| t.chave() == chave).or_else(|| {
+        let tem = |t: &&Titulo| t.tipo.eh_serie() == chave.0 && t.outras.iter().any(|o| &*o.nome == nome);
+        titulos.iter().find(tem)
+    })
 }
 
 fn uma(l: &Lista, adulto: bool, leitor: &Leitor, enviar: &(impl Fn(Parte) + Sync)) {
@@ -294,7 +413,7 @@ fn filmes_saimo(base: &str, leitor: &Leitor, enviar: &(impl Fn(Parte) + Sync)) -
             capa: None,
             marcas: tipo.marca(),
             origem,
-            outra: None,
+            outras: Vec::new(),
         });
     };
     match opcional("busca.txt") {
@@ -350,7 +469,7 @@ fn filmes_saimo(base: &str, leitor: &Leitor, enviar: &(impl Fn(Parte) + Sync)) -
                 episodios: n.episodios,
                 legendada: n.legendada,
             },
-            outra: None,
+            outras: Vec::new(),
         });
     }
     enviar(Parte::Titulos(unir(titulos)));
@@ -359,7 +478,7 @@ fn filmes_saimo(base: &str, leitor: &Leitor, enviar: &(impl Fn(Parte) + Sync)) -
         fichas.push('\n');
     }
     fichas.extend(novelinhas.iter().map(Fichas::linha_de_novelinha));
-    enviar(Parte::Fichas(Fichas::ler(fichas)));
+    enviar(Parte::Fichas(Arc::new(Fichas::ler(fichas))));
     let (d, c) = (opcional("detalhes.txt"), opcional("categorias.txt"));
     if d.is_some() || c.is_some() {
         enviar(Parte::Detalhes(Detalhes::ler(
@@ -385,24 +504,56 @@ fn unir(titulos: Vec<Titulo>) -> Vec<Titulo> {
         let par = iguais.iter().copied().find(|&i| {
             let x: &Titulo = &v[i];
             let perto = ano(&x.ano).zip(ano(&t.ano)).is_none_or(|(a, b)| (a - b).abs() <= 1);
-            perto && x.outra.is_none() && x.origem != t.origem
+            perto && x.outras.is_empty() && x.origem != t.origem
         });
         match par {
             Some(i) => {
                 let x = &mut v[i];
                 x.marcas |= t.marcas;
                 x.capa = x.capa.take().or(t.capa);
-                x.outra = Some(Box::new(Outra {
+                x.outras.push(Outra {
                     nome: t.nome,
                     ano: t.ano,
                     origem: t.origem,
-                }));
+                });
             }
             None => {
                 iguais.push(v.len());
                 v.push(t);
             }
         }
+    }
+    v
+}
+
+fn somar_versoes(v: &mut Vec<Versao>, outras: Vec<Versao>) {
+    for versao in outras {
+        match v.iter_mut().find(|v| v.nome == versao.nome) {
+            Some(v) => {
+                for f in versao.fontes {
+                    if !v.fontes.iter().any(|x| x.url == f.url) {
+                        v.fontes.push(f);
+                    }
+                }
+            }
+            None => v.push(versao),
+        }
+    }
+}
+
+/// Quando a lista não diz a versão, o nome do título costuma dizer.
+fn batizar(mut v: Vec<Versao>, nome: &str) -> Vec<Versao> {
+    let n = normalizar(nome);
+    let tem = |p: &[&str]| n.split(' ').any(|x| p.contains(&x));
+    let certa = if tem(&["legendado", "legendada", "leg"]) {
+        "Legendado"
+    } else if tem(&["dublado", "dublada", "dub"]) {
+        "Dublado"
+    } else {
+        return v;
+    };
+    for x in v.iter_mut().filter(|x| x.nome == "Assistir") {
+        x.nome = certa;
     }
     v
 }
@@ -417,18 +568,7 @@ fn somar_episodios(v: &mut Vec<Episodio>, outros: Vec<Episodio>) {
             v.push(e);
             continue;
         };
-        for versao in e.versoes {
-            match x.versoes.iter_mut().find(|v| v.nome == versao.nome) {
-                Some(v) => {
-                    for f in versao.fontes {
-                        if !v.fontes.contains(&f) {
-                            v.fontes.push(f);
-                        }
-                    }
-                }
-                None => x.versoes.push(versao),
-            }
-        }
+        somar_versoes(&mut x.versoes, e.versoes);
     }
     v.sort_by_key(|e| (e.temporada, e.numero));
 }
@@ -475,7 +615,7 @@ fn ler_m3u(texto: &str, adulto: bool, enviar: &(impl Fn(Parte) + Sync)) {
                     capa: e.logo.as_deref().map(Into::into),
                     marcas: 0,
                     origem: Origem::Direto(Vec::new()),
-                    outra: None,
+                    outras: Vec::new(),
                 });
                 episodios.push(Vec::new());
                 filmes.len() - 1
@@ -549,7 +689,7 @@ fn xtream(c: Conta, link: &str, adulto: bool, leitor: &Leitor, enviar: &(impl Fn
                 tipo,
                 capa: i.logo.starts_with("http").then(|| i.logo.into()),
                 marcas: 0,
-                outra: None,
+                outras: Vec::new(),
                 origem: Origem::Xtream {
                     conta: Arc::clone(&c),
                     id: i.id.into(),
@@ -576,7 +716,7 @@ impl Titulo {
             capa: None,
             marcas: 0,
             origem: Origem::Direto(Vec::new()),
-            outra: None,
+            outras: Vec::new(),
         }
     }
 
@@ -587,17 +727,60 @@ impl Titulo {
 
     /// Busca os vídeos do título.
     pub fn abrir(&self) -> io::Result<Conteudo> {
-        let principal = self.origem.abrir(&self.nome, &self.ano, self.tipo);
-        let Some(o) = &self.outra else { return principal };
-        // Basta um dos dois abrir.
-        match (principal, o.origem.abrir(&o.nome, &o.ano, self.tipo)) {
-            (Ok(Conteudo::Serie(mut a)), Ok(Conteudo::Serie(b))) => {
-                somar_episodios(&mut a, b);
-                Ok(Conteudo::Serie(a))
+        let abrir = |o: &Origem, nome: &str, ano: &str| match o.abrir(nome, ano, self.tipo) {
+            Ok(Conteudo::Filme(v)) if !self.outras.is_empty() => Ok(Conteudo::Filme(batizar(v, nome))),
+            r => r,
+        };
+        let mut partes = thread::scope(|s| {
+            let outras: Vec<_> = self
+                .outras
+                .iter()
+                .take(MAXIMO_OUTRAS)
+                .map(|o| s.spawn(|| abrir(&o.origem, &o.nome, &o.ano)))
+                .collect();
+            let mut v = vec![abrir(&self.origem, &self.nome, &self.ano)];
+            v.extend(outras.into_iter().filter_map(|t| t.join().ok()));
+            v
+        });
+        // Basta uma abrir.
+        let primeira = partes.iter().position(Result::is_ok).unwrap_or(0);
+        let mut tudo = partes.swap_remove(primeira)?;
+        for p in partes.into_iter().flatten() {
+            match (&mut tudo, p) {
+                (Conteudo::Serie(a), Conteudo::Serie(b)) => somar_episodios(a, b),
+                (Conteudo::Filme(a), Conteudo::Filme(b)) => somar_versoes(a, b),
+                _ => {}
             }
-            (Err(_), Ok(b)) => Ok(b),
-            (a, _) => a,
         }
+        Ok(tudo)
+    }
+
+    /// Outros nomes pelos quais este título já apareceu.
+    pub fn apelidos(&self) -> impl Iterator<Item = &str> {
+        self.outras.iter().map(|o| &*o.nome).filter(|n| **n != *self.nome)
+    }
+
+    /// Junta outra versão. O nome que fica é o que tem ficha e, entre eles, o mais curto.
+    fn somar(&mut self, t: Titulo, com_ficha: impl Fn(&str) -> bool) {
+        let peso = |n: &str| (!com_ficha(n), n.chars().count());
+        let (mut fica, sai) = if peso(&t.nome) < peso(&self.nome) {
+            let antes = std::mem::replace(self, t);
+            (std::mem::take(&mut self.outras), antes)
+        } else {
+            (std::mem::take(&mut self.outras), t)
+        };
+        self.marcas |= sai.marcas;
+        self.capa = self.capa.take().or(sai.capa);
+        if self.ano.is_empty() {
+            self.ano.clone_from(&sai.ano);
+        }
+        fica.push(Outra {
+            nome: sai.nome,
+            ano: sai.ano,
+            origem: sai.origem,
+        });
+        fica.extend(sai.outras);
+        self.outras = fica;
     }
 }
 
@@ -678,7 +861,7 @@ mod testes {
                 episodios: n,
                 legendada: false,
             },
-            outra: None,
+            outras: Vec::new(),
         };
         let v = unir(vec![
             t("Pokémon", "1997", TipoTitulo::Serie, 2),
@@ -696,6 +879,62 @@ mod testes {
         };
         assert_eq!(e.len(), 3);
         assert_eq!((e[0].versoes[0].fontes.len(), e[2].versoes[0].fontes.len()), (2, 1));
+    }
+
+    #[test]
+    fn versoes_do_mesmo_filme_viram_um() {
+        assert_eq!(
+            obra("Superman IV Dublado (1987)", ""),
+            ("superman 4".into(), Some(1987))
+        );
+        assert_eq!(obra("V", "2009"), ("v".into(), Some(2009)));
+        assert_eq!(obra("Rocky V 4K", ""), ("rocky 5".into(), None));
+        let filme = |nome: &str, ano: &str, url: &str| Titulo {
+            ano: ano.into(),
+            origem: Origem::Direto(vec![Versao {
+                nome: "Assistir",
+                fontes: vec![Fonte::nova(url)],
+            }]),
+            ..Titulo::de_teste(nome, TipoTitulo::Filme)
+        };
+        let listas = [
+            vec![
+                filme("Superman IV: Em Busca da Paz", "1987", "http://a"),
+                filme("Superman 4 Legendado", "", "http://b"),
+                filme("Duna", "1984", "http://c"),
+                filme("Rocky V", "1990", "http://d"),
+            ],
+            vec![
+                filme("Rocky 5 Dublado", "1990", "http://e"),
+                filme("Duna", "2021", "http://f"),
+                filme("Rocky V", "1990", "http://d"),
+                filme("Outro", "", "http://g"),
+                filme("Outro Legendado", "", "http://h"),
+            ],
+        ];
+        let f = Fichas::ler(
+            "f\tSuperman IV: Em Busca da Paz\t9411\tx\tAção\nf\tSuperman 4 Legendado\t9411\tx\tAção\n".into(),
+        );
+        let v = em_ordem(&listas, Some(&f));
+        let nomes: Vec<&str> = v.iter().map(|t| &*t.nome).collect();
+        // Sem ano nem número, não dá para saber se é o mesmo filme.
+        assert_eq!(
+            nomes,
+            ["Duna", "Outro", "Outro Legendado", "Rocky V", "Superman 4 Legendado"]
+        );
+        let Ok(Conteudo::Filme(x)) = v[3].abrir() else { panic!() };
+        assert_eq!(
+            x.iter().map(|v| (v.nome, v.fontes.len())).collect::<Vec<_>>(),
+            [("Assistir", 1), ("Dublado", 1)]
+        );
+        assert_eq!(v[0].ano.as_ref(), "1984");
+        let t = achar(&v, TipoTitulo::Filme, "Superman IV: Em Busca da Paz").unwrap();
+        assert_eq!(
+            (&*t.nome, &*t.ano, t.apelidos().count()),
+            ("Superman 4 Legendado", "1987", 1)
+        );
+        // Antes das fichas chegarem, só o nome ajuda.
+        assert_eq!(em_ordem(&listas, None).len(), 6);
     }
 
     #[test]
