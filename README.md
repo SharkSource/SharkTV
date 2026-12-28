@@ -1,8 +1,9 @@
-<p align="center">
-  <img src="assets/sharktv.png" width="128" alt="Logo do SharkTV: uma TV com uma barbatana de tubarão">
-</p>
-
-<h1 align="center">SharkTV</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/sharktv-nome-escuro.svg">
+    <img src="assets/sharktv-nome.svg" width="374" alt="SharkTV">
+  </picture>
+</h1>
 
 Canais, filmes, séries e rádios das suas listas, em um app leve para Windows. Tudo em Rust, com
 WinUI 3 e player próprio.

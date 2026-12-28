@@ -886,7 +886,9 @@ impl Janela {
             .vertical_alignment(VerticalAlignment::Center)
             .children((
                 Image::new()
-                    .source_data(EncodedImage::from_static(include_bytes!("../../assets/sharktv.png")))
+                    .source_data(EncodedImage::from_static(include_bytes!(
+                        "../../assets/sharktv-mini.png"
+                    )))
                     .width(20.0)
                     .height(20.0),
                 texto("SharkTV", LEGENDA),

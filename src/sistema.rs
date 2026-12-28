@@ -420,8 +420,10 @@ pub fn abrir_pasta(pasta: &Path) {
 /// O ícone em um arquivo, como o Windows pede para os avisos.
 pub fn icone_em_arquivo() -> Option<PathBuf> {
     let c = nucleo::dados::pasta().join("sharktv.png");
-    if !c.exists() {
-        std::fs::write(&c, include_bytes!("../assets/sharktv.png")).ok()?;
+    let atual = include_bytes!("../assets/sharktv.png");
+    // Compara o conteúdo porque a cópia pode ser de uma versão com outro ícone.
+    if std::fs::read(&c).ok().as_deref() != Some(atual.as_slice()) {
+        std::fs::write(&c, atual).ok()?;
     }
     Some(c)
 }
