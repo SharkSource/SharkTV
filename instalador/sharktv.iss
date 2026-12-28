@@ -44,17 +44,23 @@ Name: "area"; Description: "Criar um atalho na área de trabalho"; Flags: unchec
 ; O Windows App Runtime da versão anterior pode ter outros arquivos.
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\*.pri"
+; Até a 0.2.3, o atalho ficava fora da pasta SharkApps.
+Type: files; Name: "{userprograms}\SharkTV.lnk"
 
 [Files]
 Source: "{#Pacotes}\x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{userprograms}\SharkTV"; Filename: "{app}\SharkTV.exe"
+Name: "{userprograms}\SharkApps\SharkTV"; Filename: "{app}\SharkTV.exe"
 Name: "{userdesktop}\SharkTV"; Filename: "{app}\SharkTV.exe"; Tasks: area
 
 [Registry]
 ; Nome e ícone dos avisos, criados pelo app; a desinstalação os leva.
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\SharkSource.SharkTV"; Flags: dontcreatekey uninsdeletekey
+
+; Fica quando ainda há outro app nela.
+[UninstallDelete]
+Type: dirifempty; Name: "{userprograms}\SharkApps"
 
 [Run]
 Filename: "{app}\SharkTV.exe"; Description: "Abrir o SharkTV"; Flags: nowait postinstall skipifsilent

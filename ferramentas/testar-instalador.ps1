@@ -10,7 +10,9 @@ if (-not $env:CI) { throw 'Este teste desinstala o SharkTV. Para rodá-lo mesmo 
 $app = "$env:LOCALAPPDATA\Programs\SharkTV"
 $dados = "$env:APPDATA\SharkTV"
 $executavel = "$app\SharkTV.exe"
-$atalho = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SharkTV.lnk"
+$programas = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+$atalho = "$programas\SharkApps\SharkTV.lnk"
+$solto = "$programas\SharkTV.lnk" # onde ficava até a 0.2.3
 $silencioso = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
 
 function Conferir([string] $oque, $resultado) {
@@ -32,13 +34,15 @@ $zip = (Get-Item "$Pacotes\sharktv-*-x64.zip").FullName
 $temporaria = Join-Path ([IO.Path]::GetTempPath()) "sharktv-teste-$PID"
 Expand-Archive $zip $temporaria
 
+New-Item -ItemType File -Force $solto | Out-Null
 $registro = "$temporaria\instalacao.log"
 $processo = Start-Process $instalador -ArgumentList ($silencioso + "/LOG=`"$registro`"") -PassThru -Wait
 if ($processo.ExitCode) { Get-Content $registro | Select-Object -Last 40 }
 Conferir "instalação terminou com código $($processo.ExitCode)" ($processo.ExitCode -eq 0)
 Conferir 'o executável é o de 64 bits do pacote' ((Get-FileHash $executavel).Hash -eq (Get-FileHash "$temporaria\SharkTV.exe").Hash)
 Conferir 'licenças instaladas' ((Test-Path "$app\LICENSE.md") -and (Test-Path "$app\LICENCAS-DE-TERCEIROS.txt"))
-Conferir 'atalho no Menu Iniciar' (Test-Path $atalho)
+Conferir 'atalho no Menu Iniciar, na pasta SharkApps' (Test-Path $atalho)
+Conferir 'o atalho antigo saiu' (-not (Test-Path $solto))
 Conferir 'o Windows App Runtime foi junto' (Test-Path "$app\Microsoft.ui.xaml.dll")
 
 # A janela só aparece se o executável encontrar o runtime que foi junto.
@@ -66,7 +70,7 @@ $antes = @(Get-ChildItem $dados -Recurse -File).Count
 $processo = Start-Process "$app\unins000.exe" -ArgumentList $silencioso -PassThru -Wait
 Conferir "desinstalação terminou com código $($processo.ExitCode)" ($processo.ExitCode -eq 0)
 Conferir 'o programa foi fechado e removido' (Esperar 30 { $janela.HasExited -and -not (Test-Path $app) })
-Conferir 'atalho removido' (Esperar 10 { -not (Test-Path $atalho) })
+Conferir 'atalho e pasta removidos' (Esperar 10 { -not (Test-Path (Split-Path $atalho)) })
 Conferir 'os dados ficaram' ((Test-Path $dados) -and @(Get-ChildItem $dados -Recurse -File).Count -eq $antes)
 
 if ($criada) { Remove-Item $dados -Recurse -Force }
