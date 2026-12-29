@@ -615,11 +615,7 @@ impl Janela {
             return self.vazia(nome);
         }
         // As categorias dependem da lista: só aparecem as que têm algum título.
-        let mut tem = self
-            .titulos
-            .iter()
-            .filter(|t| t.tipo.eh_serie() == series)
-            .fold(0, |m, t| m | t.marcas | self.detalhes.de(t.tipo, &t.nome).marcas);
+        let mut tem = self.marcas;
         if !series {
             tem &= marca::ANIME | marca::INFANTIL;
         }
@@ -668,7 +664,7 @@ impl Janela {
                 }),
             ));
         }
-        if !self.detalhes.vazio() {
+        if self.com_detalhes {
             let anos = periodos().into_iter().map(|p| p.0).collect();
             combos.push(keyed(
                 "ano",
@@ -689,7 +685,7 @@ impl Janela {
                 combo("Nota", (152.0, 32.0), notas, self.nota, self.cabem(), e, Acao::Nota),
             ));
         }
-        if !self.detalhes.vazio() {
+        if self.com_detalhes {
             let ordens = ORDENS.map(String::from).to_vec();
             combos.push(keyed(
                 "ordem",

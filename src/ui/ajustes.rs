@@ -548,8 +548,8 @@ impl Janela {
         v.push(keyed(
             "tmdb",
             chave(
-                "Chave do TMDB, para sinopses em português",
-                "As notas do IMDb funcionam sem chave. Para as sinopses, os nomes dos episódios e recomendações melhores, crie uma conta gratuita no TMDB, peça uma chave de API e cole aqui. Ela fica cifrada neste computador.",
+                "Chave do TMDB, para sinopses e filtros",
+                "As notas do IMDb funcionam sem chave. Para as sinopses em português, os nomes dos episódios, recomendações melhores e os filtros de Filmes e Séries, crie uma conta gratuita no TMDB, peça uma chave de API e cole aqui. Ela fica cifrada neste computador.",
                 "Chave da API ou token de leitura",
                 &self.chave,
                 &self.dados.chave_tmdb,

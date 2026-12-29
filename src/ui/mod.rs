@@ -22,6 +22,7 @@ use gravacoes::Gravado;
 use nucleo::atualizacao::{self, Nova};
 use nucleo::biblioteca::{self, Conteudo, Parte, Titulo};
 use nucleo::dados::{AoFechar, Dados, Favorito, Legenda, Lista, Marcado};
+use nucleo::filtros::{self, Visto};
 use nucleo::formato::acervo::{Destaque, Detalhes, Episodio, Fichas, TipoTitulo, Versao, marca};
 use nucleo::formato::catalogo::{CATEGORIAS, Radio};
 use nucleo::formato::guia::Guia;
@@ -36,7 +37,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tema::*;
 use tocador::{Controle, Item, Tocador};
@@ -268,6 +270,10 @@ pub enum Message {
     Sugestoes(u32, Vec<Vec<Obra>>),
     /// Título, temporada e os episódios dela.
     Sobre(u32, u16, Vec<Sobre>),
+    /// Chegou mais do TMDB para os filtros.
+    Filtros,
+    /// O TMDB não aceitou a chave.
+    ChaveRecusada,
 }
 
 pub type Enviar = LocalSender<Message>;
@@ -439,6 +445,8 @@ pub struct Janela {
     guia: Rc<Guia>,
     fichas: Arc<Fichas>,
     detalhes: Rc<Detalhes>,
+    /// Do TMDB; só vale com a chave guardada.
+    tmdb: Arc<filtros::Estado>,
     destaques: Vec<(String, Vec<Destaque>)>,
     avisos: Vec<(InfoBarSeverity, String)>,
     carregando: bool,
@@ -461,6 +469,10 @@ pub struct Janela {
     canais_vistos: Rc<Vec<u32>>,
     /// Com a quantidade de títulos.
     generos: Vec<(String, usize)>,
+    /// Categorias que algum título da página tem.
+    marcas: u8,
+    /// Há ano e nota para filtrar.
+    com_detalhes: bool,
     genero: String,
     secao: Secao,
     periodo: usize,
@@ -533,6 +545,7 @@ impl Component for Janela {
             guia: Rc::default(),
             fichas: Arc::default(),
             detalhes: Rc::default(),
+            tmdb: Arc::default(),
             destaques: Vec::new(),
             avisos: Vec::new(),
             carregando: false,
@@ -550,6 +563,8 @@ impl Component for Janela {
             categoria: String::new(),
             canais_vistos: Rc::default(),
             generos: Vec::new(),
+            marcas: 0,
+            com_detalhes: false,
             genero: String::new(),
             secao: Secao::Todas,
             periodo: 0,
@@ -644,6 +659,7 @@ impl Component for Janela {
                 self.carregando = false;
                 self.acertar_series();
                 self.conferir_marcados(context);
+                self.buscar_filtros(context);
             }
             Message::Carregou(_) | Message::Nada => {}
             Message::Tamanho(l, a) => (self.largura, self.altura) = (l, a),
@@ -792,7 +808,15 @@ impl Component for Janela {
                     d.sobre.insert(temporada, v);
                 }
             }
+            Message::Filtros => self.filtrar_titulos(),
+            Message::ChaveRecusada => {
+                self.avisar(
+                    "O TMDB não aceitou a chave guardada em Ajustes. Os filtros usam só o que vem na lista.".into(),
+                );
+            }
         }
+        // Enquanto algo toca, a rede é do vídeo.
+        self.tmdb.pausa.store(self.player.is_some(), Relaxed);
         let no_inicio = self.pagina == Pagina::Inicio && self.detalhe.is_none() && self.player.is_none();
         if no_inicio && !so_player && !self.carregando {
             self.recomendar(context);
@@ -1200,6 +1224,7 @@ impl Janela {
                     .into(),
                 );
                 self.mudar_dados(|d| d.chave_tmdb = chave);
+                self.buscar_filtros(context);
             }
             Acao::Exportar => {
                 let (h, texto) = (self.janela, self.dados.exportar().map_err(|e| e.to_string()));
@@ -1632,6 +1657,26 @@ impl Janela {
         self.canais_vistos = Rc::new(v);
     }
 
+    /// Completa em segundo plano o que falta do TMDB para os filtros.
+    fn buscar_filtros(&mut self, context: &ComponentContext<Self>) {
+        // A busca anterior era de outra lista ou de outra chave.
+        let vez = self.tmdb.parar();
+        self.filtrar_titulos();
+        let chave = self.dados.chave_tmdb.clone();
+        if chave.is_empty() || self.titulos.is_empty() {
+            return;
+        }
+        let pedidos = filtros::pedidos(&self.titulos, &self.fichas, &self.detalhes);
+        let (estado, envio) = (Arc::clone(&self.tmdb), Mutex::new(context.completion()));
+        context.spawn_background(move |_| {
+            let avisar = || _ = nucleo::trancar(&envio).clone().complete(Message::Filtros);
+            match filtros::atualizar(&estado, vez, pedidos, &chave, &avisar) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Message::ChaveRecusada,
+                _ => Message::Nada,
+            }
+        });
+    }
+
     fn filtrar_titulos(&mut self) {
         let series = match self.pagina {
             Pagina::Filmes => false,
@@ -1641,20 +1686,21 @@ impl Janela {
         let (_, de, ate) = periodos().swap_remove(self.periodo);
         let nota = NOTAS[self.nota];
         let mut contagem: HashMap<String, usize> = HashMap::new();
-        let mut v = Vec::new();
-        let livre = self.secao == Secao::Todas && self.periodo == 0 && self.nota == 0;
-        let serve = |t: &Titulo| {
-            if t.tipo.eh_serie() != series || livre {
-                return t.tipo.eh_serie() == series;
+        let mut v: Vec<(u32, Visto)> = Vec::new();
+        let (mut marcas, mut com_detalhes) = (0, false);
+        let filtros = (!self.dados.chave_tmdb.is_empty()).then(|| nucleo::trancar(&self.tmdb.filtros));
+        for (i, t) in self.titulos.iter().enumerate() {
+            if t.tipo.eh_serie() != series {
+                continue;
             }
-            let d = self.detalhes.de(t.tipo, &t.nome);
-            let ano = t.ano.parse().unwrap_or(d.ano);
-            self.secao.serve(t.marcas | d.marcas) && d.nota >= nota && (de..=ate).contains(&ano)
-        };
-        for (i, t) in self.titulos.iter().enumerate().filter(|(_, t)| serve(t)) {
-            let g = self.fichas.generos(t.tipo, &t.nome).unwrap_or_default();
+            let (d, generos) = filtros::ver(filtros.as_deref(), &self.fichas, &self.detalhes, t);
+            marcas |= d.marcas;
+            com_detalhes |= d.ano > 0 || d.nota > 0;
+            if !(self.secao.serve(d.marcas) && d.nota >= nota && (de..=ate).contains(&d.ano)) {
+                continue;
+            }
             let mut tem = self.genero.is_empty();
-            for g in g.split(", ").filter(|g| !g.is_empty()) {
+            for g in generos.split(", ").filter(|g| !g.is_empty()) {
                 tem |= g == self.genero;
                 match contagem.get_mut(g) {
                     Some(n) => *n += 1,
@@ -1662,9 +1708,11 @@ impl Janela {
                 }
             }
             if tem {
-                v.push(i as u32);
+                v.push((i as u32, d));
             }
         }
+        drop(filtros);
+        (self.marcas, self.com_detalhes) = (marcas, com_detalhes);
         self.generos = contagem.into_iter().collect();
         if !self.genero.is_empty() && !self.generos.iter().any(|g| g.0 == self.genero) {
             // O gênero era da outra página.
@@ -1672,20 +1720,13 @@ impl Janela {
             return self.filtrar_titulos();
         }
         // A lista já vem por nome, e as ordenações mantêm isso nos empates.
-        let detalhe = |i: &u32| {
-            let t = &self.titulos[*i as usize];
-            (t, self.detalhes.de(t.tipo, &t.nome))
-        };
         match self.ordem {
             0 => {
                 // Versões da mesma obra têm a mesma popularidade: só a de nome mais curto fica na frente.
                 let mut vistas: HashMap<u32, u16> = HashMap::new();
-                v.sort_by_cached_key(|i| {
-                    let (t, d) = detalhe(i);
-                    (Reverse(d.popular), t.nome.len())
-                });
-                v.sort_by_cached_key(|i| {
-                    let (t, d) = detalhe(i);
+                v.sort_by_cached_key(|(i, d)| (Reverse(d.popular), self.titulos[*i as usize].nome.len()));
+                v.sort_by_cached_key(|(i, d)| {
+                    let t = &self.titulos[*i as usize];
                     let vezes = match self.fichas.codigo(t.tipo, &t.nome) {
                         Some(c) => vistas.entry(c).and_modify(|n| *n += 1).or_insert(1),
                         None => &mut 1,
@@ -1693,14 +1734,11 @@ impl Janela {
                     Reverse(d.popular / (*vezes).pow(2).max(1))
                 });
             }
-            2 => v.sort_by_cached_key(|i| {
-                let (t, d) = detalhe(i);
-                Reverse(t.ano.parse().unwrap_or(d.ano))
-            }),
-            3 => v.sort_by_cached_key(|i| Reverse(detalhe(i).1.nota)),
+            2 => v.sort_by_key(|(_, d)| Reverse(d.ano)),
+            3 => v.sort_by_key(|(_, d)| Reverse(d.nota)),
             _ => {}
         }
-        self.titulos_vistos = Rc::new(v);
+        self.titulos_vistos = Rc::new(v.into_iter().map(|x| x.0).collect());
     }
 
     fn procurar(&mut self) {

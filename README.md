@@ -85,6 +85,12 @@ e precisam de uma chave sua, gratuita: crie-a em
 [themoviedb.org](https://www.themoviedb.org/settings/api) e cole em *Ajustes*.
 Título que a lista traz sem o número do TMDB é procurado lá pelo nome e pelo ano.
 
+Com a chave, os filtros de Filmes e Séries (gênero, ano, nota e categorias como Animes e Novelas) também vêm
+do TMDB, e aparecem até nas listas que não trazem nada disso. Na primeira vez, uma lista com 40 mil
+títulos leva uns 20 minutos para ser consultada, em segundo plano e com pausa enquanto um vídeo toca; os
+filtros vão se completando nesse tempo. O resultado fica guardado por dois meses.
+O que o TMDB não conhece continua com os dados da lista.
+
 Na página de cada título aparecem os outros da mesma coleção, o elenco e os parecidos, sempre só com o que
 existe nas suas listas. Clicar em alguém do elenco mostra os outros títulos com essa pessoa. Sem a chave,
 os parecidos são escolhidos pelos gêneros e pela nota.
@@ -105,8 +111,9 @@ quando o canal fecha; isso pode ser desligado em *Ajustes*. As gravações são 
 
 O app fala apenas com os servidores das suas listas e, para
 notas, sinopses, elenco e placares, com IMDb, Wikidata, TMDB e ESPN. Ao tocar um episódio, consulta o
-TheIntroDB e o IntroDB pelo número da série. Para se atualizar, consulta o GitHub uma vez
-por dia e baixa o instalador, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
+TheIntroDB e o IntroDB pelo número da série. Com a chave do TMDB,
+envia a ele o número ou o nome dos filmes e séries das suas listas, para os filtros. Para se atualizar,
+consulta o GitHub uma vez por dia e baixa o instalador, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
 pode conter o usuário e a senha das suas listas.
 
 ## Compilar

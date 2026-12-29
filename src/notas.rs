@@ -439,15 +439,16 @@ fn tmdb(codigo: u32, serie: bool, chave: &str) -> io::Result<Tmdb> {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Busca {
-    results: Vec<Candidato>,
+pub(crate) struct Busca {
+    pub results: Vec<Candidato>,
+    pub total_pages: u32,
 }
 
 /// Filmes trazem `title`; séries, `name`.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Candidato {
-    id: u32,
+pub(crate) struct Candidato {
+    pub id: u32,
     #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
     title: String,
     #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
@@ -464,10 +465,81 @@ struct Candidato {
     media_type: String,
     #[serde(deserialize_with = "ou_vazio", skip_serializing_if = "String::is_empty")]
     job: String,
-    vote_count: u32,
+    pub vote_count: u32,
+    // Daqui para baixo, só para os filtros.
+    #[serde(deserialize_with = "ou_vazio", skip_serializing)]
+    pub vote_average: f32,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing)]
+    pub popularity: f32,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing)]
+    pub original_language: String,
+    /// Nas listas vêm só os números; na página do título, com o nome.
+    #[serde(deserialize_with = "ou_vazio", skip_serializing)]
+    genre_ids: Vec<u32>,
+    #[serde(deserialize_with = "ou_vazio", skip_serializing)]
+    genres: Vec<Genero>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Genero {
+    id: u32,
+    #[serde(deserialize_with = "ou_vazio")]
+    name: String,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Generos {
+    genres: Vec<Genero>,
+}
+
+/// Número e nome dos gêneros; `tipo` é `movie` ou `tv`.
+pub(crate) fn generos(tipo: &str, chave: &str) -> io::Result<Vec<(u32, String)>> {
+    let r: Generos = consultar(&format!("genre/{tipo}/list?language=pt-BR"), chave)?;
+    Ok(r.genres.into_iter().map(|g| (g.id, g.name)).collect())
+}
+
+/// Vinte títulos lançados no ano, a partir dos mais votados.
+pub(crate) fn do_ano(serie: bool, ano: u16, pagina: u32, chave: &str) -> io::Result<Busca> {
+    let (tipo, campo) = if serie {
+        ("tv", "first_air_date_year")
+    } else {
+        ("movie", "primary_release_year")
+    };
+    let t = pedir(
+        &format!("discover/{tipo}?language=pt-BR&sort_by=vote_count.desc&{campo}={ano}&page={pagina}"),
+        chave,
+    )?;
+    serde_json::from_str(&t).map_err(falha)
+}
+
+/// Um título só, sem elenco nem o resto que a página dele usa.
+pub(crate) fn titulo(serie: bool, codigo: u32, chave: &str) -> io::Result<Candidato> {
+    let tipo = if serie { "tv" } else { "movie" };
+    let t = pedir(&format!("{tipo}/{codigo}?language=pt-BR"), chave)?;
+    serde_json::from_str(&t).map_err(falha)
 }
 
 impl Candidato {
+    pub fn generos(&self) -> impl Iterator<Item = u32> + '_ {
+        self.genre_ids.iter().copied().chain(self.genres.iter().map(|g| g.id))
+    }
+
+    /// Em português e o original, sem repetir.
+    pub fn nomes(&self) -> impl Iterator<Item = &str> {
+        let [a, b] = if self.title.is_empty() {
+            [&self.name, &self.original_name]
+        } else {
+            [&self.title, &self.original_title]
+        };
+        [Some(a), Some(b).filter(|b| *b != a)]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .filter(|n| !n.is_empty())
+    }
+
     fn obra(self, serie: bool) -> Obra {
         let ano = self.ano();
         let nomes = if serie {
@@ -492,7 +564,7 @@ impl Candidato {
                 .any(|t| normalizar(t) == nome)
     }
 
-    fn ano(&self) -> Option<i32> {
+    pub fn ano(&self) -> Option<i32> {
         let d = if self.release_date.is_empty() {
             &self.first_air_date
         } else {
@@ -502,56 +574,58 @@ impl Candidato {
     }
 }
 
-/// Procura no TMDB o título que a lista trouxe sem número.
+/// O número do título que a lista trouxe sem ele, lembrado para a próxima vez.
 fn pelo_nome(p: &Procurado, chave: &str) -> io::Result<Option<u32>> {
-    let (nome, ano) = separar_ano(&p.nome);
-    let (nome, numero) = separar_numero(nome);
-    let ano = if ano.is_empty() { p.ano.as_str() } else { ano };
     let tipo = if p.serie { "tv" } else { "movie" };
     let guardado = format!("tmdb-nome:{tipo}:{}", p.nome);
     if let Some(c) = dados::ler_copia(&guardado).and_then(|t| t.parse().ok()) {
         return Ok(Some(c));
     }
-    let achar = || -> io::Result<Option<u32>> {
-        if let Some(n) = numero
-            && let Ok(t) = pedir(&format!("{tipo}/{n}?language=pt-BR"), chave)
-            && serde_json::from_str::<Candidato>(&t).is_ok_and(|c| c.se_chama(nome))
-        {
-            return Ok(Some(n));
-        }
-        let buscar = |t: &str| -> io::Result<Vec<Candidato>> {
-            let busca = format!("search/{tipo}?language=pt-BR&query={}", codificar(t));
-            let r: Busca = serde_json::from_str(&pedir(&busca, chave)?).map_err(falha)?;
-            Ok(r.results)
-        };
-        if let Some(c) = escolher(&buscar(nome)?, &[nome], ano) {
-            return Ok(Some(c));
-        }
-        // "Título em português - Título original" é comum nas listas; os dois têm de bater.
-        match nome.split_once(" - ") {
-            Some((a, b)) => Ok(escolher(&buscar(b)?, &[a, b], ano)),
-            None => Ok(None),
-        }
-    };
-    let achado = achar()?;
+    let achado = achar(p, chave)?.map(|c| c.id);
     if let Some(c) = achado {
         dados::guardar_copia(&guardado, &c.to_string());
     }
     Ok(achado)
 }
 
+/// Procura no TMDB pelo nome e pelo ano.
+pub(crate) fn achar(p: &Procurado, chave: &str) -> io::Result<Option<Candidato>> {
+    let (nome, ano) = separar_ano(&p.nome);
+    let (nome, numero) = separar_numero(nome);
+    let ano = if ano.is_empty() { p.ano.as_str() } else { ano };
+    if let Some(n) = numero
+        && let Ok(c) = titulo(p.serie, n, chave)
+        && c.se_chama(nome)
+    {
+        return Ok(Some(c));
+    }
+    let tipo = if p.serie { "tv" } else { "movie" };
+    let buscar = |t: &str| -> io::Result<Vec<Candidato>> {
+        let busca = format!("search/{tipo}?language=pt-BR&query={}", codificar(t));
+        let r: Busca = serde_json::from_str(&pedir(&busca, chave)?).map_err(falha)?;
+        Ok(r.results)
+    };
+    if let Some(c) = escolher(&buscar(nome)?, &[nome], ano) {
+        return Ok(Some(c.clone()));
+    }
+    // "Título em português - Título original" é comum nas listas; os dois têm de bater.
+    match nome.split_once(" - ") {
+        Some((a, b)) => Ok(escolher(&buscar(b)?, &[a, b], ano).cloned()),
+        None => Ok(None),
+    }
+}
+
 /// Só aceita nome igual e ano próximo: a lista pode trazer o da estreia no Brasil. Sem o ano, nomes
 /// repetidos ficam sem sinopse: melhor do que mostrar a de outro filme.
-fn escolher(achados: &[Candidato], nomes: &[&str], ano: &str) -> Option<u32> {
+fn escolher<'a>(achados: &'a [Candidato], nomes: &[&str], ano: &str) -> Option<&'a Candidato> {
     let mut iguais = achados.iter().filter(|c| nomes.iter().all(|n| c.se_chama(n)));
     if let Ok(ano) = ano.parse::<i32>() {
         return iguais
             .filter(|c| c.ano().is_some_and(|a| (a - ano).abs() <= 2))
-            .max_by_key(|c| c.vote_count)
-            .map(|c| c.id);
+            .max_by_key(|c| c.vote_count);
     }
     let c = iguais.next()?;
-    iguais.next().is_none().then_some(c.id)
+    iguais.next().is_none().then_some(c)
 }
 
 /// Algumas listas põem o número do TMDB no fim: "Irmãos [542491]". E o idioma: "Irmãos Legendado".
@@ -738,15 +812,16 @@ mod testes {
             c(4, "Tangled", "", "2012-01-01", 1),
             c(5, "Menina da Janela", "Camdaki Kız", "2021-01-01", 7),
         ];
-        assert_eq!(escolher(&v, &["Tangled"], "2010"), Some(3));
-        assert_eq!(escolher(&v, &["Tangled"], "2012"), Some(3)); // o conhecido, com o ano trocado
-        assert_eq!(escolher(&v, &["Tangled"], "2002"), Some(2));
-        assert_eq!(escolher(&v, &["Tangled"], "1990"), None);
-        assert_eq!(escolher(&v, &["Tangled"], ""), None);
-        assert_eq!(escolher(&v, &["Tangled up"], ""), Some(1));
-        assert_eq!(escolher(&v, &["???"], ""), None);
-        assert_eq!(escolher(&v, &["Menina da Janela", "Camdaki Kız"], ""), Some(5));
-        assert_eq!(escolher(&v, &["Tangled Up", "Part. Fulano"], ""), None);
+        let numero = |v: &[Candidato], nomes: &[&str], ano: &str| escolher(v, nomes, ano).map(|c| c.id);
+        assert_eq!(numero(&v, &["Tangled"], "2010"), Some(3));
+        assert_eq!(numero(&v, &["Tangled"], "2012"), Some(3)); // o conhecido, com o ano trocado
+        assert_eq!(numero(&v, &["Tangled"], "2002"), Some(2));
+        assert_eq!(numero(&v, &["Tangled"], "1990"), None);
+        assert_eq!(numero(&v, &["Tangled"], ""), None);
+        assert_eq!(numero(&v, &["Tangled up"], ""), Some(1));
+        assert_eq!(numero(&v, &["???"], ""), None);
+        assert_eq!(numero(&v, &["Menina da Janela", "Camdaki Kız"], ""), Some(5));
+        assert_eq!(numero(&v, &["Tangled Up", "Part. Fulano"], ""), None);
     }
 
     #[test]

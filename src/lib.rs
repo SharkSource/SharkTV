@@ -1,6 +1,7 @@
 pub mod atualizacao;
 pub mod biblioteca;
 pub mod dados;
+pub mod filtros;
 pub mod formato;
 pub mod imagens;
 pub mod jogos;
