@@ -4,7 +4,7 @@ use super::paginas::{combo, milhar};
 use super::tema::*;
 use super::tocador::{CORES, TAMANHOS};
 use super::{Acao, Enviar, Janela, Message, Novidade, ao};
-use nucleo::atualizacao::Nova;
+use nucleo::atualizacao::{self, Nova};
 use nucleo::dados::{AoFechar, Legenda, Lista, MAIOR_ALTURA};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -258,7 +258,13 @@ impl Janela {
             }
         };
         match &self.novidade {
-            Novidade::Nenhuma => ("Versão instalada.".into(), procurar),
+            Novidade::Nenhuma => (
+                atualizacao::baixada().map_or_else(
+                    || "Versão instalada.".into(),
+                    |v| format!("A versão {v} foi baixada e entra quando você não estiver usando o app."),
+                ),
+                procurar,
+            ),
             Novidade::Procurando => ("Procurando…".into(), None),
             Novidade::EmDia => ("Você está na versão mais recente.".into(), procurar),
             Novidade::Nova(n) => (
@@ -611,15 +617,20 @@ impl Janela {
                 },
             ),
         ));
+        let (nome, detalhe) = if atualizacao::instalado() {
+            ("Atualizar sozinho", atualizacao::explicacao())
+        } else {
+            ("Avisar de versão nova", "Consulta o GitHub ao abrir e uma vez por dia")
+        };
         v.push(keyed(
             "procurar",
             opcao(
-                "Procurar versões novas sozinho",
-                "Consulta o GitHub ao abrir e uma vez por dia. Nada é instalado sem você pedir.",
+                nome,
+                detalhe,
                 ToggleSwitch::new()
                     .min_width(0.0)
                     .is_on(self.dados.procurar_versao)
-                    .automation_name("Procurar versões novas sozinho")
+                    .automation_name(nome)
                     .on_content("")
                     .off_content("")
                     .on_toggled(e.callback(|s: bool| Message::Acao(Acao::AvisarVersao(s))))

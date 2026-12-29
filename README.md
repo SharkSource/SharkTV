@@ -58,7 +58,8 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 - **Legendas de fora**: arquivo `.srt`, `.vtt` ou `.zip` do computador, com ajuste de sincronia.
 - **Som Dolby** (AC-3, E-AC-3 e TrueHD) **e DTS** em estéreo, 5.1 ou 7.1, sem depender de codec instalado no
   Windows. O DTS-HD toca pelo DTS comum que vem junto, e o Atmos, como 5.1 ou 7.1.
-- **Atualização**: avisa quando há versão nova e instala com um clique. No zip, abre a página de download.
+- **Atualização**: baixa a versão nova sozinho e instala quando o app está fechado, ou escondido perto do
+  relógio sem nada gravando e com o PC parado. No zip, avisa e abre a página de download.
 - **Cópia dos dados** em arquivo, para levar a outro computador.
 
 | Tecla | Efeito |
@@ -104,8 +105,8 @@ quando o canal fecha; isso pode ser desligado em *Ajustes*. As gravações são 
 
 O app fala apenas com os servidores das suas listas e, para
 notas, sinopses, elenco e placares, com IMDb, Wikidata, TMDB e ESPN. Ao tocar um episódio, consulta o
-TheIntroDB e o IntroDB pelo número da série. Para saber se há versão nova, consulta o
-GitHub ao abrir e uma vez por dia, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
+TheIntroDB e o IntroDB pelo número da série. Para se atualizar, consulta o GitHub uma vez
+por dia e baixa o instalador, o que pode ser desligado em *Ajustes*. O arquivo exportado **não** é cifrado e
 pode conter o usuário e a senha das suas listas.
 
 ## Compilar

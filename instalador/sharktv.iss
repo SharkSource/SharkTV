@@ -61,16 +61,44 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\SharkSource.SharkTV"; Flags
 ; Fica quando ainda há outro app nela.
 [UninstallDelete]
 Type: dirifempty; Name: "{userprograms}\SharkApps"
+; O instalador que a atualização baixou.
+Type: filesandordirs; Name: "{userappdata}\SharkTV\atualizacao"
 
 [Run]
 Filename: "{app}\SharkTV.exe"; Description: "Abrir o SharkTV"; Flags: nowait postinstall skipifsilent
 ; Na atualização pelo próprio app, ele abre de novo sozinho.
-Filename: "{app}\SharkTV.exe"; Flags: nowait skipifnotsilent; Check: PediuParaAbrir
+Filename: "{app}\SharkTV.exe"; Parameters: "{code:OQueAbrir}"; Flags: nowait skipifnotsilent; Check: PediuParaAbrir
 
 [Code]
+{ O app aberto no meio da troca vê o aviso "instalando", deixa em "reabrir" o que era para abrir e sai;
+  veja src\atualizacao.rs. }
+function Atualizacao(Nome: String): String;
+begin
+  Result := ExpandConstant('{userappdata}\SharkTV\atualizacao\') + Nome;
+end;
+
 function PediuParaAbrir: Boolean;
 begin
-  Result := ExpandConstant('{param:ABRIR|0}') = '1';
+  DeleteFile(Atualizacao('instalando'));
+  Result := (ExpandConstant('{param:ABRIR|0}') <> '0') or FileExists(Atualizacao('reabrir'));
+end;
+
+function OQueAbrir(Parametro: String): String;
+var
+  Texto: AnsiString;
+begin
+  Result := '';
+  if ExpandConstant('{param:ABRIR|0}') = 'bandeja' then
+    Result := '--bandeja'
+  else if LoadStringFromFile(Atualizacao('reabrir'), Texto) then
+    Result := UTF8Decode(Texto);
+  DeleteFile(Atualizacao('reabrir'));
+end;
+
+procedure DeinitializeSetup;
+begin
+  DeleteFile(Atualizacao('instalando'));
+  DeleteFile(Atualizacao('reabrir'));
 end;
 
 { Primeiro pede para fechar, para o ponto do filme e as gravações serem guardados; só depois força.
@@ -90,15 +118,19 @@ begin
       if not Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM SharkTV.exe', '', SW_HIDE, ewWaitUntilTerminated, Codigo) or (Codigo <> 0) then
         Break;
     end;
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM SharkTV.exe', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
-    Sleep(500);
   end;
+  { O que sobra não respondeu ou é o ajudante da atualização, que não tem janela. }
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM SharkTV.exe', '', SW_HIDE, ewWaitUntilTerminated, Codigo) and (Codigo = 0) then
+    Sleep(500);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   EncerrarPrograma;
+  DeleteFile(Atualizacao('reabrir'));
+  ForceDirectories(Atualizacao(''));
+  SaveStringToFile(Atualizacao('instalando'), '', False);
 end;
 
 procedure CurUninstallStepChanged(Etapa: TUninstallStep);

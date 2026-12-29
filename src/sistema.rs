@@ -11,9 +11,12 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     DefSubclassProc, FOLDERID_Videos, FileOpenDialog, FileSaveDialog, IFileDialog, KF_FLAG_DEFAULT,
@@ -242,6 +245,16 @@ pub fn trazer(janela: isize) {
         }
         _ = SetForegroundWindow(h);
     }
+}
+
+/// Ninguém mexe no computador há um minuto.
+pub fn parado() -> bool {
+    let mut ultimo = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: a estrutura é local e leva o próprio tamanho.
+    unsafe { GetLastInputInfo(&mut ultimo).as_bool() && GetTickCount().wrapping_sub(ultimo.dwTime) > 60_000 }
 }
 
 /// Se o usuário pode estar vendo a janela.

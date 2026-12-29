@@ -602,7 +602,6 @@ impl Component for Janela {
         });
         j.carregar(context);
         context.spawn_background(|_| {
-            atualizacao::limpar();
             // Depois da carga, que marca as cópias ainda em uso.
             std::thread::sleep(Duration::from_secs(120));
             biblioteca::arrumar();
@@ -654,6 +653,10 @@ impl Component for Janela {
                 let envio = context.completion();
                 bandeja::ligar(h, move |p| _ = envio.clone().complete(Message::Bandeja(p)));
                 self.conferir_marcados(context);
+                // O instalador reabre assim quem estava escondido.
+                if std::env::args_os().nth(1).is_some_and(|a| a == "--bandeja") {
+                    _ = bandeja::esconder(self.janela, &self.situacao());
+                }
             }
             Message::Digitou(t) => {
                 // O campo também avisa quando o próprio app muda o texto.
@@ -674,6 +677,7 @@ impl Component for Janela {
                     self.buscar_placares(context);
                 }
                 self.procurar_versao(false, context);
+                self.trocar_escondido(context);
                 // O computador pode ter dormido, e os outros timers, com ele.
                 self.conferir_marcados(context);
             }
@@ -1345,14 +1349,15 @@ impl Janela {
         self.versao += 1;
     }
 
-    /// Consulta o GitHub: quando o usuário pede ou, se ele deixou, uma vez por dia.
+    /// Consulta o GitHub: quando o usuário pede ou, se ele deixou, uma vez por dia. A cópia do instalador se
+    /// atualiza sozinha, sem passar por aqui.
     fn procurar_versao(&mut self, pedida: bool, context: &ComponentContext<Self>) {
         let livre = matches!(
             self.novidade,
             Novidade::Nenhuma | Novidade::EmDia | Novidade::Nova(_) | Novidade::Falhou(_)
         );
         let hora = self.dados.procurar_versao && Instant::now() >= self.proxima_consulta;
-        if !livre || !(pedida || hora) {
+        if !livre || !(pedida || hora && !atualizacao::instalado()) {
             return;
         }
         self.proxima_consulta = Instant::now() + CONSULTA;
@@ -1360,6 +1365,27 @@ impl Janela {
             self.novidade = Novidade::Procurando;
         }
         context.spawn_background(move |_| Message::Versao(atualizacao::procurar().map_err(|e| e.to_string()), pedida));
+    }
+
+    /// Com a janela escondida e nada gravando nem para começar, a versão baixada entra sem ninguém notar.
+    fn trocar_escondido(&mut self, context: &ComponentContext<Self>) {
+        let logo = sistema::agora() + 15 * 60;
+        if bandeja::escondida()
+            && self.dados.procurar_versao
+            && self.gravacoes.is_empty()
+            && self.dados.marcados.iter().all(|m| m.inicio > logo)
+            && Instant::now() >= self.proxima_consulta
+            // A janela pisca ao voltar para perto do relógio.
+            && sistema::parado()
+            && atualizacao::espera_a_vez()
+        {
+            // Se não der certo, tenta de novo mais tarde.
+            self.proxima_consulta = Instant::now() + CONSULTA_FALHOU;
+            context.spawn_background(|_| {
+                _ = atualizacao::trocar_escondido();
+                Message::Nada
+            });
+        }
     }
 
     fn versao_chegou(&mut self, r: std::result::Result<Option<Nova>, String>, pedida: bool) {

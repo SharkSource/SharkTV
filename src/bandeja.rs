@@ -171,6 +171,11 @@ pub fn esconder(janela: isize, dica: &str) -> bool {
     true
 }
 
+/// Só o ícone à vista.
+pub fn escondida() -> bool {
+    DICA.with_borrow(Option::is_some)
+}
+
 /// Volta a mostrar a janela. Sem `na_frente`, só na barra de tarefas, sem atrapalhar quem usa outro programa.
 pub fn mostrar(janela: isize, na_frente: bool) {
     let h = HWND(janela as *mut c_void);

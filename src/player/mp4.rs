@@ -542,17 +542,26 @@ impl Fragmentos {
     /// Quadros do segmento em ordem de tempo, com a marca ainda sem ajuste.
     pub fn segmento(&mut self, b: &[u8]) -> Vec<Pacote> {
         let mut saida = Vec::new();
+        // Cada byte é de um quadro só: um segmento forjado não pode repetir o mesmo pedaço sem fim.
+        let mut resta = b.len();
         self.abertura(b);
         for (_, moof, inicio) in caixas(b).filter(|c| c.0 == b"moof") {
             for (_, traf, _) in caixas(moof).filter(|c| c.0 == b"traf") {
-                _ = self.traf(b, traf, inicio, &mut saida);
+                _ = self.traf(b, traf, inicio, &mut resta, &mut saida);
             }
         }
         saida.sort_by_key(|(dts, _)| *dts);
         saida.into_iter().map(|(_, p)| p).collect()
     }
 
-    fn traf(&self, b: &[u8], traf: &[u8], moof: usize, saida: &mut Vec<(Tempo, Pacote)>) -> Option<()> {
+    fn traf(
+        &self,
+        b: &[u8],
+        traf: &[u8],
+        moof: usize,
+        resta: &mut usize,
+        saida: &mut Vec<(Tempo, Pacote)>,
+    ) -> Option<()> {
         let tfhd = caixa(traf, &[b"tfhd"])?;
         let marcas = u32_em(tfhd, 0)? & 0xFF_FFFF;
         let faixa = self.faixas.iter().find(|f| Some(f.id) == u32_em(tfhd, 4))?;
@@ -596,13 +605,14 @@ impl Fragmentos {
                 pos = base.checked_add_signed(d as i32 as isize)?;
             }
             let primeira = le(marcas & 4 != 0)?;
-            for i in 0..u32_em(trun, 4)?.min(b.len() as u32) {
+            for i in 0..u32_em(trun, 4)? {
                 let duracao = le(marcas & 0x100 != 0)?.unwrap_or(padrao.duracao);
                 let tamanho = le(marcas & 0x200 != 0)?.unwrap_or(padrao.tamanho) as usize;
                 let m = le(marcas & 0x400 != 0)?
                     .or(primeira.filter(|_| i == 0))
                     .unwrap_or(padrao.marcas);
                 let desloca = le(marcas & 0x800 != 0)?.unwrap_or(0) as i32;
+                *resta = resta.checked_sub(tamanho.max(1))?;
                 let dados = b.get(pos..pos.checked_add(tamanho)?)?.to_vec();
                 let pts = faixa.tempo(dts.wrapping_add(i64::from(desloca)).wrapping_sub(faixa.inicio));
                 saida.push((faixa.tempo(dts), faixa.pacote(pts, m & 0x1_0000 == 0, dados)));
@@ -639,6 +649,38 @@ mod testes {
             ]))
             .is_err()
         );
+    }
+
+    #[test]
+    fn segmento_forjado_tem_fim() {
+        let mut f = Fragmentos {
+            faixas: vec![Faixa {
+                id: 1,
+                trilha: Arc::new(Trilha::nova(1, Codec::Aac)),
+                escala: 1000,
+                nal: 0,
+                inicio: 0,
+                amostras: Vec::new(),
+                proxima: 0,
+                padrao: Padrao::default(),
+            }],
+        };
+        let numero = |n: u32| n.to_be_bytes();
+        // `quantos` quadros de `tamanho` bytes, sempre a partir do mesmo lugar.
+        let mut quadros = |blocos: usize, quantos: u32, tamanho: u32| {
+            let tfhd = feita(b"tfhd", &[&numero(16), &numero(1), &numero(tamanho)]);
+            let tfdt = feita(b"tfdt", &[&numero(0), &numero(0)]);
+            let trun = feita(b"trun", &[&numero(1), &numero(quantos), &numero(0)]).repeat(blocos);
+            let moof = feita(b"moof", &[&feita(b"traf", &[&tfhd, &tfdt, &trun])]);
+            let b = [moof, feita(b"mdat", &[&[7; 1000]])].concat();
+            (f.segmento(&b).len(), b.len())
+        };
+        assert_eq!(quadros(1, 10, 100).0, 10);
+        // Quatro bilhões de quadros vazios, e o mesmo pedaço repetido mil vezes.
+        let (n, bytes) = quadros(1, u32::MAX, 0);
+        assert!(n <= bytes);
+        let (n, bytes) = quadros(1000, 1, 1000);
+        assert!(n * 1000 <= bytes);
     }
 
     #[test]
