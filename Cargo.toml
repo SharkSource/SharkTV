@@ -1,6 +1,6 @@
 [package]
 name = "sharktv"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 description = "Canais, filmes e séries das suas listas, em Rust e WinUI 3"
 
@@ -39,6 +39,7 @@ features = [
     "Media",
     "Storage_Streams",
     "UI_Notifications",
+    "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
@@ -67,6 +68,7 @@ features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
 

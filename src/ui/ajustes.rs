@@ -6,6 +6,7 @@ use super::tocador::{CORES, TAMANHOS};
 use super::{Acao, Enviar, Janela, Message, Novidade, ao};
 use nucleo::atualizacao::{self, Nova};
 use nucleo::dados::{AoFechar, Legenda, Lista, MAIOR_ALTURA};
+use nucleo::player::Saida;
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows_reactor::*;
@@ -42,6 +43,21 @@ const REVER: [(u16, &str); 4] = [
     (30, "Até 30 minutos"),
     (60, "Até 1 hora"),
 ];
+
+/// O que a lista de saídas de som mostra, e a escolhida nela. A escolhida continua na lista desconectada.
+fn opcoes_de_som(ligadas: &[Saida], escolhida: Option<&Saida>) -> (Vec<(String, Option<Saida>)>, usize) {
+    let mut v = vec![("Igual ao Windows".to_string(), None)];
+    v.extend(ligadas.iter().map(|s| (s.nome.clone(), Some(s.clone()))));
+    let Some(e) = escolhida else { return (v, 0) };
+    let i = match ligadas.iter().position(|s| s.id == e.id) {
+        Some(i) => i + 1,
+        None => {
+            v.push((format!("{} (desconectada)", e.nome), Some(e.clone())));
+            v.len() - 1
+        }
+    };
+    (v, i)
+}
 
 fn eh_link(t: &str) -> bool {
     let t = t.trim();
@@ -437,6 +453,23 @@ impl Janela {
                 ),
             ),
         ));
+        let (opcoes, atual) = opcoes_de_som(&self.saidas, self.dados.saida.as_ref());
+        v.push(keyed(
+            "saida",
+            opcao(
+                "Saída de som",
+                "Se ela for desconectada, o som sai pela padrão do Windows até ela voltar.",
+                combo(
+                    "Saída de som",
+                    (224.0, 32.0),
+                    opcoes.iter().map(|o| o.0.clone()).collect(),
+                    atual,
+                    10,
+                    e,
+                    move |i| Acao::Saida(opcoes[i].1.clone()),
+                ),
+            ),
+        ));
         let l = &self.dados.legenda;
         for (chave, nome, opcoes, atual) in [
             ("letra", "Tamanho da legenda", TAMANHOS, l.tamanho),
@@ -662,6 +695,21 @@ impl Janela {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn saidas_de_som() {
+        let s = |id: &str| Saida {
+            id: id.into(),
+            nome: format!("Fone {id}"),
+        };
+        let ligadas = [s("a"), s("b")];
+        let (v, i) = opcoes_de_som(&ligadas, None);
+        assert_eq!((v.len(), i, &v[0].1), (3, 0, &None));
+        let (v, i) = opcoes_de_som(&ligadas, Some(&s("b")));
+        assert_eq!((v.len(), &v[i]), (3, &("Fone b".into(), Some(s("b")))));
+        let (v, i) = opcoes_de_som(&ligadas, Some(&s("c")));
+        assert_eq!((v.len(), &v[i]), (4, &("Fone c (desconectada)".into(), Some(s("c")))));
+    }
 
     #[test]
     fn link_nao_mostra_senha() {

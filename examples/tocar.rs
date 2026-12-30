@@ -1,9 +1,10 @@
 //! Testa o player sem janela: `cargo run --release --example tocar -- URL [segundos] [busca] [foto.bmp]`
 //!
+//! `SAIDA` escolhe a saída de som por uma parte do nome.
 //! `VELOCIDADE=1.5`, `LEGENDA=1` e `PREENCHER=1` ligam o que cada nome diz.
 
 use nucleo::formato::Fonte;
-use nucleo::player::{Pedido, Player, SEGUNDO, Tela};
+use nucleo::player::{Pedido, Player, SEGUNDO, Tela, saidas};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::FILETIME;
@@ -33,6 +34,10 @@ fn main() {
     tela.redimensionar((1920, 1080), (1.0, 1.0));
     let mut p = Player::novo(Some(Arc::clone(&tela)), || {});
     p.volume(0.0);
+    if let Ok(nome) = std::env::var("SAIDA") {
+        let s = saidas().into_iter().find(|s| s.nome.contains(&nome));
+        p.saida(Some(s.expect("saída desconhecida").id));
+    }
     let ligado = |n: &str| std::env::var_os(n).is_some();
     let velocidade: f64 = std::env::var("VELOCIDADE")
         .ok()

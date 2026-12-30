@@ -2,6 +2,7 @@
 
 use crate::formato::acervo::TipoTitulo;
 use crate::formato::{Fonte, normalizar};
+use crate::player::Saida;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -101,6 +102,8 @@ pub struct Dados {
     pub continuar: Vec<Progresso>,
     pub ultimo_canal: Option<String>,
     pub volume: u8,
+    /// A saída de som; nada é a padrão do Windows. É deste computador e não vai para a cópia em arquivo.
+    pub saida: Option<Saida>,
     /// Altura máxima do vídeo quando o canal oferece várias qualidades.
     pub altura_maxima: u32,
     /// O limite de 1080p que vinha de fábrica já deu lugar à maior qualidade.
@@ -199,6 +202,7 @@ impl Default for Dados {
             continuar: Vec::new(),
             ultimo_canal: None,
             volume: 100,
+            saida: None,
             altura_maxima: MAIOR_ALTURA,
             altura_revista: true,
             mostrar_adulto: false,
@@ -453,6 +457,7 @@ impl Dados {
         let dados = Self {
             chave_tmdb: String::new(),
             fontes_boas: Vec::new(),
+            saida: None,
             ..self.clone()
         };
         Ok(serde_json::to_string_pretty(&Copia { sharktv: 1, dados })?)
@@ -752,6 +757,10 @@ mod testes {
         };
         let mut a = Dados {
             chave_tmdb: "segredo".into(),
+            saida: Some(Saida {
+                id: "{a}".into(),
+                nome: "Fone".into(),
+            }),
             listas: vec![Lista::Link {
                 nome: "x".into(),
                 url: "http://x/a.m3u".into(),
@@ -761,7 +770,7 @@ mod testes {
         };
         a.marcar_visto(TipoTitulo::Serie, "A", Some((1, 2)), true);
         let t = a.exportar().unwrap();
-        assert!(!t.contains("segredo"));
+        assert!(!t.contains("segredo") && !t.contains("Fone"));
         let mut b = Dados {
             favoritos: vec![favorito("A", TipoTitulo::Serie), favorito("C", TipoTitulo::Filme)],
             volume: 30,

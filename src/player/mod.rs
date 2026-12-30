@@ -21,6 +21,7 @@ mod sessao;
 mod tela;
 mod ts;
 
+pub use audio::{Saida, saidas};
 pub use gravacao::{Gravacao, Gravar, Situacao};
 pub use legenda::Fala;
 pub use sessao::{Audio, EXTERNA, Estado, Fase, Pedido, Player};

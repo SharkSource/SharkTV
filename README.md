@@ -58,6 +58,7 @@ Fontes com proteção (DRM) ou que só tocam em um player da web não são abert
 - **Legendas de fora**: arquivo `.srt`, `.vtt` ou `.zip` do computador, com ajuste de sincronia.
 - **Som Dolby** (AC-3, E-AC-3 e TrueHD) **e DTS** em estéreo, 5.1 ou 7.1, sem depender de codec instalado no
   Windows. O DTS-HD toca pelo DTS comum que vem junto, e o Atmos, como 5.1 ou 7.1.
+- **Saída de som** à escolha em *Ajustes*, sem mudar a do Windows.
 - **Atualização**: baixa a versão nova sozinho e instala quando o app está fechado, ou escondido perto do
   relógio sem nada gravando e com o PC parado. No zip, avisa e abre a página de download.
 - **Cópia dos dados** em arquivo, para levar a outro computador.

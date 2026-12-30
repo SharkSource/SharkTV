@@ -29,7 +29,7 @@ use nucleo::formato::guia::Guia;
 use nucleo::formato::{Canal, normalizar};
 use nucleo::jogos::{self, Jogo};
 use nucleo::notas::{self, Info, Obra, Pessoa, Procurado, Sobre};
-use nucleo::player::{Fala, Gravacao};
+use nucleo::player::{Fala, Gravacao, Saida, saidas};
 use nucleo::relacionados::{self, Alvo};
 use nucleo::trechos::Trecho;
 use std::cell::{Cell, RefCell};
@@ -49,6 +49,8 @@ const MINIMO: (f64, f64) = (880.0, 600.0);
 /// Espera a digitação parar antes de procurar.
 const DIGITACAO: Duration = Duration::from_millis(150);
 const MINUTO: Duration = Duration::from_secs(60);
+/// Em Ajustes, de quanto em quanto tempo se procuram fones e caixas ligados ou desligados.
+const RITMO_DAS_SAIDAS: Duration = Duration::from_secs(2);
 /// O guia e as listas mudam ao longo do dia.
 const VALIDADE: Duration = Duration::from_secs(6 * 3600);
 /// Entre uma consulta de versão nova e outra; sem rede, tenta antes.
@@ -197,6 +199,7 @@ pub enum Acao {
     RemoverLista(usize),
     Atualizar,
     Altura(u32),
+    Saida(Option<Saida>),
     Adulto(bool),
     LimparHistorico,
     Legenda(Legenda),
@@ -232,6 +235,8 @@ pub enum Message {
     /// Obras da pessoa, ou nada quando o TMDB não respondeu.
     Obras(u32, Option<Vec<Obra>>),
     Placares(Vec<Jogo>),
+    ProcurarSaidas,
+    Saidas(Vec<Saida>),
     /// Cópia guardada em arquivo, ou o motivo de não ter sido.
     Exportou(std::result::Result<String, String>),
     Importou(std::result::Result<String, String>),
@@ -518,6 +523,10 @@ pub struct Janela {
     /// O volume mudou e ainda não foi guardado.
     volume_novo: Option<ComponentTimer>,
     pedidos: u32,
+    /// As saídas de som conectadas; em dia só com os Ajustes abertos.
+    saidas: Vec<Saida>,
+    /// Ligado enquanto os Ajustes estão abertos, também durante a busca.
+    busca_das_saidas: Option<ComponentTimer>,
 
     janela: isize,
     largura: f64,
@@ -599,6 +608,8 @@ impl Component for Janela {
             player: None,
             volume_novo: None,
             pedidos: 0,
+            saidas: Vec::new(),
+            busca_das_saidas: None,
             janela: 0,
             largura: TAMANHO.0,
             altura: TAMANHO.1,
@@ -647,6 +658,8 @@ impl Component for Janela {
                 | Message::Acao(Acao::Player(_))
                 | Message::Digitou(_)
                 | Message::FocarBusca
+                | Message::ProcurarSaidas
+                | Message::Saidas(_)
         );
         if !so_player {
             self.versao += 1;
@@ -761,6 +774,14 @@ impl Component for Janela {
                 }
                 self.arrumar_jogos();
             }
+            Message::ProcurarSaidas => _ = context.spawn_background(|_| Message::Saidas(saidas())),
+            Message::Saidas(v) => {
+                if v != self.saidas {
+                    self.saidas = v;
+                    self.versao += 1;
+                }
+                self.busca_das_saidas = Some(context.set_timeout(RITMO_DAS_SAIDAS, Message::ProcurarSaidas));
+            }
             Message::Exportou(Ok(onde)) => self.recado(format!("Cópia guardada em {onde}.")),
             Message::Exportou(Err(e)) => self.avisar(format!("Não foi possível guardar a cópia: {e}.")),
             Message::Importou(r) => self.importar(r, context),
@@ -814,6 +835,11 @@ impl Component for Janela {
                     "O TMDB não aceitou a chave guardada em Ajustes. Os filtros usam só o que vem na lista.".into(),
                 );
             }
+        }
+        if self.pagina != Pagina::Ajustes {
+            self.busca_das_saidas = None;
+        } else if self.busca_das_saidas.is_none() {
+            self.busca_das_saidas = Some(context.set_timeout(Duration::ZERO, Message::ProcurarSaidas));
         }
         // Enquanto algo toca, a rede é do vídeo.
         self.tmdb.pausa.store(self.player.is_some(), Relaxed);
@@ -1282,6 +1308,12 @@ impl Janela {
                 }
             }
             Acao::Atualizar => self.carregar(context),
+            Acao::Saida(s) => {
+                if let Some(t) = &self.player {
+                    t.player.saida(s.as_ref().map(|s| s.id.clone()));
+                }
+                self.mudar_dados(|d| d.saida = s);
+            }
             Acao::Altura(a) => self.mudar_dados(|d| d.altura_maxima = a),
             Acao::Adulto(sim) => {
                 if sim != self.dados.mostrar_adulto {

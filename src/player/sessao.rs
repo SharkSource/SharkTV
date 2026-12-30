@@ -97,6 +97,8 @@ pub struct Player {
     tela: Option<Arc<Tela>>,
     atual: Option<Arc<Nucleo>>,
     volume: Arc<AtomicU32>,
+    /// O código da saída de som escolhida; nada é a padrão do Windows.
+    saida: Arc<Mutex<Option<String>>>,
     avisar: Avisar,
     velocidade: f64,
     com_legenda: bool,
@@ -109,6 +111,7 @@ impl Player {
             tela,
             atual: None,
             volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            saida: Arc::default(),
             avisar: Arc::new(avisar),
             velocidade: 1.0,
             com_legenda: false,
@@ -172,6 +175,7 @@ impl Player {
             dados: Condvar::new(),
             espaco: Condvar::new(),
             volume: Arc::clone(&self.volume),
+            saida: Arc::clone(&self.saida),
             avisar: Arc::clone(&self.avisar),
         });
         self.atual = Some(Arc::clone(&n));
@@ -250,6 +254,11 @@ impl Player {
     /// 0.0 a 1.0.
     pub fn volume(&self, v: f32) {
         self.volume.store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
+    }
+
+    /// O código de uma das `saidas`, ou nada para a padrão do Windows. Vale também para os próximos vídeos.
+    pub fn saida(&self, id: Option<String>) {
+        *trancar(&self.saida) = id;
     }
 
     pub fn redimensionar(&self, pixels: (u32, u32), escala: (f32, f32)) {
@@ -575,6 +584,7 @@ struct Nucleo {
     dados: Condvar,
     espaco: Condvar,
     volume: Arc<AtomicU32>,
+    saida: Arc<Mutex<Option<String>>>,
     avisar: Avisar,
 }
 
@@ -1231,6 +1241,7 @@ fn tocar_som(n: &Nucleo) {
     decod::iniciar_thread();
     let mut placa: Option<Placa> = None;
     let mut sem_placa: Option<Instant> = None;
+    let mut saida: Option<String> = None;
     let mut dec: Option<decod::Audio> = None;
     let mut sem_decod: Option<Arc<Trilha>> = None;
     let mut som = Som::default();
@@ -1274,6 +1285,14 @@ fn tocar_som(n: &Nucleo) {
             }
             n.esperar(500);
             continue;
+        }
+        {
+            let s = trancar(&n.saida);
+            if *s != saida {
+                saida.clone_from(&s);
+                // A nova não espera pelo erro da outra.
+                (placa, sem_placa) = (None, None);
+            }
         }
         if placa.as_mut().is_some_and(Placa::trocou) {
             placa = None;
@@ -1326,7 +1345,7 @@ fn tocar_som(n: &Nucleo) {
         if !serve {
             placa = None;
             if sem_placa.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
-                placa = Placa::abrir(som.taxa, som.canais).ok();
+                placa = Placa::abrir(som.taxa, som.canais, saida.as_deref()).ok();
                 sem_placa = placa.is_none().then(Instant::now);
             }
             if placa.is_none() {

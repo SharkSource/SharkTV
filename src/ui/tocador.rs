@@ -309,6 +309,7 @@ impl Janela {
             (t.fronteira, t.passo, t.provada) = (None, None, None);
             (t.contagem, t.erro_legenda) = (None, None);
             t.player.volume(if t.mudo { 0.0 } else { volume });
+            t.player.saida(self.dados.saida.as_ref().map(|s| s.id.clone()));
             t.player.com_legenda(self.dados.legenda.ligada);
         }
         self.reproduzir(primeira, inicio);
